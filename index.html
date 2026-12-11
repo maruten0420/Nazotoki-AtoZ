@@ -1362,6 +1362,85 @@
             );
         };
 
+        // ---------------- 通信量の推定（管理者画面用） ----------------
+        // Firebase の実際の使用量はブラウザからは取得できないので、管理者画面が受け取った変更から推定する。
+        //   ・プレイヤーの書き込み 1 回 → 受け取るのは管理者（と、終了後は順位表を見ている全プレイヤー）
+        //   ・タイマー（session）の変更 1 回 → 全プレイヤー＋管理者が受け取る
+        //   ・新しい接続 1 つ → 初回のデータ取得と接続の手間として固定で加算
+        // 問題画像は GitHub Pages から配信されるので Firebase の通信量には含まれない。
+        const SPARK_DOWNLOAD_BYTES = 10 * 1024 ** 3; // 無料枠: 月 10GB
+        const SPARK_CONNECTIONS = 100;               // 無料枠: 同時接続 100
+        const MESSAGE_OVERHEAD_BYTES = 120;          // 1 回の通知あたりのプロトコルの上乗せ（推定）
+        const CONNECTION_BYTES = 8 * 1024;           // 1 接続あたりの初回データ＋接続処理（推定）
+        const utf8Len = (v) => new TextEncoder().encode(JSON.stringify(v === undefined ? null : v)).length;
+
+        // 2 つの値の間で変わった部分のバイト数（答えは 1 問ずつ比べる）
+        const changedBytes = (prev, next) => {
+            if (JSON.stringify(prev) === JSON.stringify(next)) return 0;
+            if (!prev || !next || typeof prev !== 'object' || typeof next !== 'object') return utf8Len(next);
+            let bytes = 0;
+            new Set([...Object.keys(prev), ...Object.keys(next)]).forEach(k => {
+                if (k === 'answers') bytes += changedBytes(prev.answers || {}, next.answers || {});
+                else if (JSON.stringify(prev[k]) !== JSON.stringify(next[k])) bytes += utf8Len({ [k]: next[k] });
+            });
+            return bytes;
+        };
+
+        const useUsageEstimate = (players, session, phase) => {
+            const monthKey = `usage_${new Date().toISOString().slice(0, 7)}`;
+            const [bytes, setBytes] = useState(() => lsGet(monthKey, 0) || 0);
+            const prevPlayers = useRef(null);
+            const prevSession = useRef(null);
+            const add = (n) => {
+                if (n <= 0) return;
+                setBytes(b => { const v = b + n; lsSet(monthKey, v); return v; });
+            };
+            const online = players.filter(p => p.online).length;
+
+            useEffect(() => {
+                const map = {};
+                players.forEach(p => { map[p.id] = p; });
+                const prev = prevPlayers.current;
+                prevPlayers.current = map;
+                if (prev === null) return; // 画面を開いた直後の読み込みは数えない（管理者自身の初回分は接続の固定分に含める）
+                let total = 0;
+                Object.keys(map).forEach(id => {
+                    if (!prev[id]) { total += CONNECTION_BYTES; return; }
+                    const diff = changedBytes(prev[id], map[id]);
+                    if (diff > 0) {
+                        const listeners = 1 + (phase === 'finished' ? online : 0);
+                        total += (diff + MESSAGE_OVERHEAD_BYTES) * listeners;
+                    }
+                });
+                add(total);
+            }, [players]);
+
+            useEffect(() => {
+                const prev = prevSession.current;
+                prevSession.current = session;
+                if (prev === null) { add(CONNECTION_BYTES); return; }
+                const diff = changedBytes(prev, session);
+                if (diff > 0) add((diff + MESSAGE_OVERHEAD_BYTES) * (online + 1));
+            }, [session]);
+
+            return { bytes, ratio: bytes / SPARK_DOWNLOAD_BYTES, connections: online + 1, connRatio: (online + 1) / SPARK_CONNECTIONS };
+        };
+
+        const formatBytes = (n) => n < 1024 ? `${n}B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)}KB` : n < 1024 ** 3 ? `${(n / 1024 ** 2).toFixed(1)}MB` : `${(n / 1024 ** 3).toFixed(2)}GB`;
+
+        const UsageBar = ({ label, ratio, title }) => {
+            const pct = Math.min(100, ratio * 100);
+            const color = pct >= 80 ? 'bg-red-500' : pct >= 50 ? 'bg-amber-400' : 'bg-green-400';
+            return (
+                <div className="flex items-center gap-2 flex-1 min-w-0" title={title}>
+                    <span className="text-[10px] md:text-[11px] text-slate-300 whitespace-nowrap">{label}</span>
+                    <div className="flex-1 h-1.5 md:h-2 bg-slate-600 rounded-full overflow-hidden">
+                        <div className={`h-full rounded-full ${color}`} style={{ width: `${pct}%`, minWidth: ratio > 0 ? '3px' : 0 }}></div>
+                    </div>
+                </div>
+            );
+        };
+
         const AdminScreen = ({ session, phase, remainingMs, serverNow, players, questions, onLogout }) => {
             const [correctIsRed, setCorrectIsRed] = useState(() => lsGet('admin_correct_red', true));
             const [sortMode, setSortMode] = useState(() => lsGet('admin_sort', 'join'));
@@ -1378,6 +1457,7 @@
             const total = questions.length;
             const loadedAll = players.filter(p => (p.loaded || 0) >= total).length;
             const onlineCount = players.filter(p => p.online).length;
+            const usage = useUsageEstimate(players, session, phase);
             const finishedCount = players.filter(p => p.finishedAt).length;
 
             const run = async (fn) => {
@@ -1425,6 +1505,11 @@
                             <span className="font-bold text-base md:text-lg"><i className="fas fa-user-shield mr-2"></i>管理者画面</span>
                                                     </div>
                         <button onClick={onLogout} className="text-xs md:text-sm border border-slate-500 rounded px-2 py-1 hover:bg-slate-700">トップに戻る</button>
+                    </div>
+                    {/* Firebase 無料枠の使用状況（常に一番上に表示） */}
+                    <div className="bg-slate-700 px-3 md:px-5 py-1.5 flex items-center gap-4 md:gap-8 shrink-0">
+                        <UsageBar label="通信量（今月・推定）" ratio={usage.ratio} title={`推定 ${formatBytes(usage.bytes)} / 無料枠 月10GB（この端末で見た分の推定）`} />
+                        <UsageBar label="同時接続" ratio={usage.connRatio} title={`${usage.connections} / 無料枠 100（接続中のプレイヤー＋管理者）`} />
                     </div>
 
                     <div className="flex-1 overflow-y-auto custom-scrollbar p-3 md:p-6 space-y-4 md:space-y-6">
