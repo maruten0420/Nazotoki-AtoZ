@@ -1,0 +1,1757 @@
+<!DOCTYPE html> 
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>謎解き模擬試験 AtoZ</title>
+    
+    <link rel="icon" href="deco/icon.png" type="image/png">
+    <link rel="apple-touch-icon" href="deco/icon.png">
+    
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+    <script src="firebase-config.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;700&family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/yakuhanjp@3.4.1/dist/css/yakuhanjp.min.css">
+    
+    <style>
+        body { 
+            font-family: YakuHanJP, "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Yu Gothic", Meiryo, sans-serif;
+            user-select: none; 
+            touch-action: none; 
+            overflow: hidden;
+            background-color: #f0f9ff; /* 薄い青背景 */
+        }
+        .font-number { font-family: 'Oswald', sans-serif; letter-spacing: 0.05em; }
+        /* タイマー用。数字の幅をそろえて、残り時間が変わっても表示が左右に揺れないようにする */
+        .font-timer { font-family: 'Oswald', sans-serif; font-weight: 500; letter-spacing: 0.03em; font-variant-numeric: tabular-nums; }
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: #ffffff; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #93c5fd; border-radius: 3px; } /* 青系のスクロールバー */
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #3b82f6; }
+        .cursor-pen { cursor: crosshair; }
+        .cursor-eraser { cursor: cell; } 
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+        .animate-fade-in { animation: fadeIn 0.5s ease-in-out; }
+        @keyframes countPop { 0% { transform: scale(1.6); opacity: 0; } 30% { opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
+        .animate-count { animation: countPop 0.6s ease-out; }
+        * { -webkit-tap-highlight-color: transparent; }
+
+        /* 方眼紙パターンの背景 */
+        .grid-pattern {
+            background-image: linear-gradient(#e0f2fe 1px, transparent 1px), linear-gradient(90deg, #e0f2fe 1px, transparent 1px);
+            background-size: 20px 20px;
+        }
+    </style>
+</head>
+<body class="text-gray-800 w-full overflow-hidden relative">
+    
+    <div id="root" class="w-full h-full"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useMemo, forwardRef, useCallback } = React;
+
+        // ====================================================================
+        // 設定
+        // ====================================================================
+        const FILE_EXTENSIONS = ['.png', '.PNG', '.jpg', '.jpeg', '.jfif', '.gif'];
+        const MAX_EXPLANATION_PAGES = 10;
+        const QUESTIONS_URL = 'riddle/questions.json';
+        const questionImageBase = (id) => `riddle/question_${String(id).padStart(2, '0')}`;
+        const answerImageBase = (id) => `riddle/answer_${String(id).padStart(2, '0')}`;
+
+        const DEFAULT_TIMER_MS = 30 * 60 * 1000;   // タイマーの初期値（「30:00に戻す」もこの値）
+        const MAX_TIMER_MS = 180 * 60 * 1000;      // タイマーの上限
+        const COUNTDOWN_MS = 3000;                 // 開始前の 3, 2, 1
+        const TIME_UP_SCREEN_MS = 3000;            // 「TIME UP」を表示してから結果画面へ移るまで
+        const RESET_HOLD_MS = 5000;                // 全データ消去ボタンの長押し時間
+
+        // 管理者画面に入るハンドルネームの SHA-256（平文はソースに書かない）
+        const ADMIN_NAME_HASH = '59c3c831c8eb2cc5a53ac453b43cbdc6d60617b7deea5b81a8017277d2ceb356';
+
+        // 順位の決め方: 'correct'（正解数）または 'score'（得点）。同じなら早く終了した人が上
+        const RANK_BY = 'correct';
+
+        // 記述式の採点で表記ゆれ（全角/半角・カタカナ/ひらがな・大文字/小文字・空白）を吸収するか
+        const LENIENT_MATCH = true;
+
+        const DB_ROOT = 'atoz';
+        const LS_PREFIX = 'atoz_';
+        const OBFUSCATION_KEY = 'Nazotoki-AtoZ'; // tools/build-questions.js と同じ値
+
+        // ====================================================================
+        // ユーティリティ
+        // ====================================================================
+        const lsGet = (k, fallback = null) => { try { const v = localStorage.getItem(LS_PREFIX + k); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } };
+        const lsSet = (k, v) => { try { localStorage.setItem(LS_PREFIX + k, JSON.stringify(v)); } catch {} };
+        const lsDel = (k) => { try { localStorage.removeItem(LS_PREFIX + k); } catch {} };
+
+        const randomId = () => {
+            const a = new Uint8Array(9);
+            (window.crypto || window.msCrypto).getRandomValues(a);
+            return 'p' + Array.from(a, b => b.toString(36).padStart(2, '0')).join('').slice(0, 14);
+        };
+
+        const sha256Hex = async (text) => {
+            if (!window.crypto || !window.crypto.subtle) return null;
+            const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+            return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
+        };
+
+        const decodeAnswerKey = (b64) => {
+            const bin = atob(b64);
+            const key = new TextEncoder().encode(OBFUSCATION_KEY);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i) ^ key[i % key.length] ^ (i * 31 & 0xff);
+            return JSON.parse(new TextDecoder().decode(bytes));
+        };
+
+        const normalizeAnswer = (s) => {
+            if (s === undefined || s === null) return '';
+            const v = String(s);
+            if (!LENIENT_MATCH) return v.trim();
+            return v.normalize('NFKC')
+                .replace(/\s+/g, '')
+                .toLowerCase()
+                .replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+        };
+
+        const CIRCLED = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'];
+        const getCircledNumber = (index) => CIRCLED[index] || `(${index + 1})`;
+
+        // 選択式の正解セル（「③3」「3」「③」など）を選択肢のインデックスに変換する
+        const choiceIndexOf = (answerCell, options) => {
+            if (!answerCell) return -1;
+            const circledIdx = CIRCLED.indexOf(answerCell[0]);
+            if (circledIdx !== -1) return circledIdx;
+            return options.findIndex(opt => opt === answerCell);
+        };
+
+        const hasValue = (v) => v !== undefined && v !== null && v !== '';
+
+        const isCorrectAnswer = (q, value, answerKey) => {
+            const list = (answerKey && answerKey[q.id]) || [];
+            if (!hasValue(value)) return false;
+            if (q.type === 'choice') {
+                const idxs = list.map(a => choiceIndexOf(a, q.options)).filter(i => i !== -1);
+                return idxs.includes(Number(value));
+            }
+            const target = normalizeAnswer(value);
+            return target !== '' && list.some(a => normalizeAnswer(a) === target);
+        };
+
+        const displayAnswer = (q, value) => {
+            if (!hasValue(value)) return '未回答';
+            if (q.type === 'choice') return `${getCircledNumber(Number(value))}${q.options[Number(value)] ?? ''}`;
+            return String(value);
+        };
+
+        const displayCorrect = (q, answerKey) => {
+            const primary = ((answerKey && answerKey[q.id]) || [])[0] || '';
+            if (q.type !== 'choice') return primary;
+            const idx = choiceIndexOf(primary, q.options);
+            return idx !== -1 ? `${getCircledNumber(idx)}${q.options[idx] ?? ''}` : primary;
+        };
+
+        const formatMs = (ms) => {
+            const total = Math.max(0, Math.ceil(ms / 1000));
+            const h = Math.floor(total / 3600);
+            const m = Math.floor((total % 3600) / 60);
+            const s = total % 60;
+            const mm = h > 0 ? String(h * 60 + m) : String(m).padStart(2, '0');
+            return `${mm}:${String(s).padStart(2, '0')}`;
+        };
+
+        // プレイヤーの成績（確定済みの解答から計算）
+        const summarizePlayer = (player, questions) => {
+            const answers = (player && player.answers) || {};
+            let correct = 0, score = 0, answered = 0;
+            questions.forEach(q => {
+                const a = answers[q.id];
+                if (a && a.locked) {
+                    answered++;
+                    if (a.ok) { correct++; score += q.points; }
+                }
+            });
+            return { correct, score, answered };
+        };
+
+        // 同じハンドルネームを「○○-1」「○○-2」…で区別する（参加順）
+        const disambiguateNames = (players) => {
+            const groups = {};
+            players.forEach(p => { (groups[p.name] = groups[p.name] || []).push(p); });
+            const result = {};
+            Object.values(groups).forEach(list => {
+                list.sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
+                list.forEach((p, i) => { result[p.id] = list.length > 1 ? `${p.name}-${i + 1}` : p.name; });
+            });
+            return result;
+        };
+
+        // 試験開始からの経過時間（中断していた時間は含まない）
+        const totalElapsedMs = (session) => (session.elapsedBaseMs || 0) + Math.max(0, (session.endAt || 0) - (session.startAt || 0));
+
+        const rankPlayers = (players, questions, session) => {
+            const total = totalElapsedMs(session);
+            return players
+                .map(p => {
+                    const s = summarizePlayer(p, questions);
+                    // finishTime = 受検を終了するまでにかかった時間（終了ボタンを押していない人は試験時間いっぱい）
+                    const finishTime = p.finishedAt && typeof p.elapsedMs === 'number' ? Math.min(p.elapsedMs, total) : total;
+                    return { ...p, ...s, finishTime };
+                })
+                .sort((a, b) => {
+                    const ka = RANK_BY === 'score' ? a.score : a.correct;
+                    const kb = RANK_BY === 'score' ? b.score : b.correct;
+                    if (kb !== ka) return kb - ka;
+                    if (a.finishTime !== b.finishTime) return a.finishTime - b.finishTime;
+                    return (a.joinedAt || 0) - (b.joinedAt || 0);
+                })
+                .map((p, i, arr) => {
+                    // 正解数と終了時刻が同じなら同順位
+                    const prev = arr[i - 1];
+                    const key = (x) => `${RANK_BY === 'score' ? x.score : x.correct}|${x.finishTime}`;
+                    return { ...p, rank: prev && key(prev) === key(p) ? null : i + 1 };
+                })
+                .map((p, i, arr) => {
+                    if (p.rank !== null) return p;
+                    let j = i; while (j > 0 && arr[j].rank === null) j--;
+                    return { ...p, rank: arr[j].rank };
+                });
+        };
+
+        // ====================================================================
+        // 通信層（Firebase Realtime Database / デモモード）
+        // ====================================================================
+        const createFirebaseBackend = (cfg) => {
+            firebase.initializeApp(cfg);
+            const db = firebase.database();
+            return {
+                mode: 'firebase',
+                TIMESTAMP: firebase.database.ServerValue.TIMESTAMP,
+                onServerOffset(cb) {
+                    const r = db.ref('.info/serverTimeOffset');
+                    const h = (s) => cb(s.val() || 0);
+                    r.on('value', h);
+                    return () => r.off('value', h);
+                },
+                onConnected(cb) {
+                    const r = db.ref('.info/connected');
+                    const h = (s) => cb(!!s.val());
+                    r.on('value', h);
+                    return () => r.off('value', h);
+                },
+                onValue(path, cb) {
+                    const r = db.ref(path);
+                    const h = (s) => cb(s.val());
+                    r.on('value', h, (err) => console.error('[firebase]', path, err));
+                    return () => r.off('value', h);
+                },
+                get: (path) => db.ref(path).get().then(s => s.val()),
+                update: (path, obj) => db.ref(path).update(obj),
+                set: (path, v) => db.ref(path).set(v),
+                remove: (path) => db.ref(path).remove(),
+                // 接続中は online: true、切断されたら自動で false
+                presence(path) {
+                    const conn = db.ref('.info/connected');
+                    const me = db.ref(path);
+                    const h = (s) => {
+                        if (!s.val()) return;
+                        me.onDisconnect().set(false);
+                        me.set(true);
+                    };
+                    conn.on('value', h);
+                    return () => { conn.off('value', h); me.onDisconnect().cancel(); me.set(false); };
+                },
+            };
+        };
+
+        // デモモード: localStorage + BroadcastChannel で、同じブラウザのタブ間だけで通信する
+        const createLocalBackend = () => {
+            const KEY = LS_PREFIX + 'demo_db';
+            const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(LS_PREFIX + 'demo') : null;
+            const listeners = new Set();
+            const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
+            const parts = (path) => path.split('/').filter(Boolean);
+            const getPath = (obj, path) => parts(path).reduce((o, k) => (o == null ? undefined : o[k]), obj);
+            const setPath = (obj, path, val) => {
+                const ks = parts(path);
+                let o = obj;
+                for (let i = 0; i < ks.length - 1; i++) {
+                    if (typeof o[ks[i]] !== 'object' || o[ks[i]] === null) o[ks[i]] = {};
+                    o = o[ks[i]];
+                }
+                const last = ks[ks.length - 1];
+                if (val === null || val === undefined) delete o[last];
+                else o[last] = val;
+            };
+            const resolve = (v) => {
+                if (v && typeof v === 'object') {
+                    if (v['.sv'] === 'timestamp') return Date.now();
+                    const out = Array.isArray(v) ? [] : {};
+                    Object.keys(v).forEach(k => { out[k] = resolve(v[k]); });
+                    return out;
+                }
+                return v;
+            };
+            const clone = (v) => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
+            const notify = () => {
+                const db = read();
+                listeners.forEach(l => l.cb(clone(getPath(db, l.path))));
+            };
+            const write = (mutate) => {
+                const db = read();
+                mutate(db);
+                localStorage.setItem(KEY, JSON.stringify(db));
+                if (channel) channel.postMessage('changed');
+                setTimeout(notify, 0);
+                return Promise.resolve();
+            };
+            if (channel) channel.onmessage = () => notify();
+            window.addEventListener('storage', (e) => { if (e.key === KEY) notify(); });
+            return {
+                mode: 'demo',
+                TIMESTAMP: { '.sv': 'timestamp' },
+                onServerOffset(cb) { cb(0); return () => {}; },
+                onConnected(cb) { cb(true); return () => {}; },
+                onValue(path, cb) {
+                    const l = { path, cb };
+                    listeners.add(l);
+                    setTimeout(() => cb(clone(getPath(read(), path))), 0);
+                    return () => listeners.delete(l);
+                },
+                get: (path) => Promise.resolve(clone(getPath(read(), path))),
+                update: (path, obj) => write(db => Object.entries(obj).forEach(([k, v]) => setPath(db, `${path}/${k}`, resolve(v)))),
+                set: (path, v) => write(db => setPath(db, path, resolve(v))),
+                remove: (path) => write(db => setPath(db, path, null)),
+                presence(path) {
+                    const off = () => { const db = read(); if (getPath(db, path.split('/').slice(0, -1).join('/'))) write(d => setPath(d, path, false)); };
+                    const db = read();
+                    if (getPath(db, path.split('/').slice(0, -1).join('/'))) write(d => setPath(d, path, true));
+                    window.addEventListener('pagehide', off);
+                    return () => { window.removeEventListener('pagehide', off); off(); };
+                },
+            };
+        };
+
+        const backend = (() => {
+            try {
+                if (window.FIREBASE_CONFIG && window.firebase) return createFirebaseBackend(window.FIREBASE_CONFIG);
+            } catch (e) {
+                console.error('Firebase の初期化に失敗しました。デモモードで動きます。', e);
+            }
+            return createLocalBackend();
+        })();
+
+        // 自分が誰か（pid）の保存先。本番は端末ごと（localStorage）、デモモードは同じブラウザで複数人を試せるようタブごと（sessionStorage）
+        const identityStore = backend.mode === 'demo' ? window.sessionStorage : window.localStorage;
+        const loadIdentity = () => { try { return JSON.parse(identityStore.getItem(LS_PREFIX + 'identity')); } catch { return null; } };
+        const saveIdentity = (v) => { try { identityStore.setItem(LS_PREFIX + 'identity', JSON.stringify(v)); } catch {} };
+        const clearIdentity = () => { try { identityStore.removeItem(LS_PREFIX + 'identity'); } catch {} };
+
+        const SESSION_PATH = `${DB_ROOT}/session`;
+        const PLAYERS_PATH = `${DB_ROOT}/players`;
+        const playerPath = (pid) => `${PLAYERS_PATH}/${pid}`;
+
+        // ====================================================================
+        // 時刻とセッション状態
+        // ====================================================================
+        // サーバー時刻のずれを補正した「今」を 250ms ごとに更新
+        const useServerNow = () => {
+            const offsetRef = useRef(0);
+            const [now, setNow] = useState(Date.now());
+            useEffect(() => backend.onServerOffset(o => { offsetRef.current = o; setNow(Date.now() + o); }), []);
+            useEffect(() => {
+                const t = setInterval(() => setNow(Date.now() + offsetRef.current), 250);
+                const onVis = () => setNow(Date.now() + offsetRef.current);
+                document.addEventListener('visibilitychange', onVis);
+                return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
+            }, []);
+            const serverNow = useCallback(() => Date.now() + offsetRef.current, []);
+            return { now, serverNow };
+        };
+
+        const useDbValue = (path) => {
+            const [value, setValue] = useState(undefined); // undefined = 読み込み中
+            useEffect(() => {
+                if (!path) { setValue(undefined); return; }
+                return backend.onValue(path, v => setValue(v));
+            }, [path]);
+            return value;
+        };
+
+        const normalizeSession = (s) => ({
+            status: 'idle',
+            remainingMs: DEFAULT_TIMER_MS,
+            round: 1,
+            startAt: 0,
+            endAt: 0,
+            elapsedBaseMs: 0,
+            ...(s || {}),
+        });
+
+        // phase: idle（開始前） / paused（中断中） / countdown（3,2,1） / running（解答中） / finished（終了）
+        const getPhase = (s, now) => {
+            if (s.status === 'running') {
+                if (now < s.startAt) return 'countdown';
+                if (now < s.endAt) return 'running';
+                return 'finished';
+            }
+            if (s.status === 'finished') return 'finished';
+            if (s.status === 'paused') return 'paused';
+            return 'idle';
+        };
+
+        const getRemainingMs = (s, now) => {
+            const phase = getPhase(s, now);
+            if (phase === 'running') return Math.max(0, s.endAt - now);
+            if (phase === 'countdown') return Math.max(0, s.endAt - s.startAt);
+            if (phase === 'finished') return 0;
+            return Math.max(0, s.remainingMs || 0);
+        };
+
+        // ====================================================================
+        // 画像まわり
+        // ====================================================================
+
+        // --- Custom Hook ---
+        const useViewportHeight = () => {
+            const [height, setHeight] = useState(window.innerHeight);
+            useEffect(() => {
+                const handleResize = () => setHeight(window.innerHeight);
+                window.addEventListener('resize', handleResize);
+                window.addEventListener('orientationchange', handleResize);
+                return () => {
+                    window.removeEventListener('resize', handleResize);
+                    window.removeEventListener('orientationchange', handleResize);
+                };
+            }, []);
+            return height;
+        };
+
+        // 候補を順に試し、最初に読み込めた画像の { src, width, height } を返す（なければ null）
+        const resolveImage = (srcs) => {
+            return new Promise((resolve) => {
+                let attempt = 0;
+                const tryNext = () => {
+                    if (attempt >= srcs.length) {
+                        resolve(null);
+                        return;
+                    }
+                    const img = new Image();
+                    const candidate = srcs[attempt];
+                    img.onload = () => resolve({ src: candidate, width: img.naturalWidth, height: img.naturalHeight });
+                    img.onerror = () => {
+                        attempt++;
+                        tryNext();
+                    };
+                    img.src = candidate;
+                };
+                tryNext();
+            });
+        };
+
+        // 解説画像 answer_NN, answer_NN-2, answer_NN-3 ... を、見つからなくなるまで順に探す
+        const explanationPageCache = new Map();
+        const resolveExplanationPages = (base) => {
+            if (explanationPageCache.has(base)) return explanationPageCache.get(base);
+            const promise = (async () => {
+                const pages = [];
+                for (let page = 1; page <= MAX_EXPLANATION_PAGES; page++) {
+                    const stem = page === 1 ? base : `${base}-${page}`;
+                    const found = await resolveImage(FILE_EXTENSIONS.map(ext => stem + ext));
+                    if (!found) break;
+                    pages.push(found.src);
+                }
+                return pages;
+            })();
+            explanationPageCache.set(base, promise);
+            return promise;
+        };
+
+        // --- UI Components ---
+
+        // コーナー装飾コンポーネント
+        const CornerDeco = () => (
+            <>
+                <div className="absolute top-0 left-0 w-8 h-8 border-t-4 border-l-4 border-blue-800 rounded-tl-lg pointer-events-none z-50"></div>
+                <div className="absolute top-0 right-0 w-8 h-8 border-t-4 border-r-4 border-blue-800 rounded-tr-lg pointer-events-none z-50"></div>
+                <div className="absolute bottom-0 left-0 w-8 h-8 border-b-4 border-l-4 border-blue-800 rounded-bl-lg pointer-events-none z-50"></div>
+                <div className="absolute bottom-0 right-0 w-8 h-8 border-b-4 border-r-4 border-blue-800 rounded-br-lg pointer-events-none z-50"></div>
+            </>
+        );
+
+        const ConfirmationModal = ({ isOpen, message, onConfirm, onCancel }) => {
+            if (!isOpen) return null;
+            return (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-blue-900/30 p-4 backdrop-blur-sm" style={{ touchAction: 'none' }}>
+                    <div className="bg-white rounded-xl shadow-2xl p-6 max-w-sm w-full border-2 border-blue-600 animate-fade-in relative z-50">
+                        <h3 className="text-lg font-bold mb-4 text-blue-900">確認</h3>
+                        <p className="text-gray-600 mb-6">{message}</p>
+                        <div className="flex justify-end space-x-3">
+                            <button onClick={onCancel} className="px-4 py-2 border border-blue-300 rounded text-blue-600 hover:bg-blue-50 font-bold transition-colors">キャンセル</button>
+                            <button onClick={onConfirm} className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 font-bold transition-colors shadow-md">OK</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const AsyncImage = ({ src, srcs, alt, className, fallback, mode = 'fit', onResolved }) => {
+            const [loadedSrc, setLoadedSrc] = useState(null);
+            const [loading, setLoading] = useState(true);
+            const [error, setError] = useState(false);
+            const onResolvedRef = useRef(onResolved);
+            onResolvedRef.current = onResolved;
+
+            // 配列が毎回作り直されても再読み込みしないよう、中身の文字列で依存を判定する
+            const candidates = srcs || (src ? [src] : []);
+            const candidatesKey = candidates.join('|');
+
+            useEffect(() => {
+                setLoading(true);
+                setError(false);
+                setLoadedSrc(null);
+                const list = candidatesKey ? candidatesKey.split('|') : [];
+                if (list.length === 0) {
+                    setError(true);
+                    setLoading(false);
+                    if (onResolvedRef.current) onResolvedRef.current(null);
+                    return;
+                }
+                let isMounted = true;
+                resolveImage(list).then((found) => {
+                    if (!isMounted) return;
+                    if (found) { setLoadedSrc(found.src); setLoading(false); }
+                    else { setError(true); setLoading(false); }
+                    if (onResolvedRef.current) onResolvedRef.current(found);
+                });
+                return () => { isMounted = false; };
+            }, [candidatesKey]);
+
+            if (error) return fallback !== undefined ? fallback : <div className="flex flex-col items-center text-blue-300 p-2 justify-center h-full bg-blue-50/30 border border-blue-100"><i className="fas fa-image text-2xl mb-1"></i><span className="text-[10px] mt-1">No Image</span></div>;
+
+            const wrapperClass = mode === 'fit'
+                ? "relative w-full h-full flex items-center justify-center overflow-hidden bg-white"
+                : "relative w-full min-h-[100px] flex items-center justify-center bg-white"; 
+
+            return (
+                <div className={wrapperClass}>
+                    {loading && <div className="absolute inset-0 flex items-center justify-center bg-blue-50 text-blue-400 font-bold text-xs z-0 font-number">Loading...</div>}
+                    {loadedSrc && <img src={loadedSrc} alt={alt} className={`${className} ${loading ? 'opacity-0' : 'opacity-100'} transition-opacity duration-300`} />}
+                </div>
+            );
+        };
+
+        // 解説画像（複数ページ対応）を縦に並べて表示する
+        const MultiPageImage = ({ base, alt, fallback }) => {
+            const [pages, setPages] = useState(null);
+            useEffect(() => {
+                let isMounted = true;
+                setPages(null);
+                resolveExplanationPages(base).then(found => { if (isMounted) setPages(found); });
+                return () => { isMounted = false; };
+            }, [base]);
+
+            if (pages === null) return <div className="flex items-center justify-center h-40 text-blue-400 font-bold text-xs font-number">Loading...</div>;
+            if (pages.length === 0) return fallback || null;
+            return (
+                <div className="w-full bg-white">
+                    {pages.map((p, i) => <img key={p} src={p} alt={`${alt} (${i + 1}/${pages.length})`} className="w-full h-auto block" />)}
+                </div>
+            );
+        };
+
+        // 問題画像の表示枠（object-contain・拡大なし）を計算する。メモはこの枠を基準に保存する
+        const getImageFrame = (containerW, containerH, imageSize) => {
+            if (!imageSize || !imageSize.width || !imageSize.height) {
+                return { x: 0, y: 0, scale: 1 };
+            }
+            const scale = Math.min(containerW / imageSize.width, containerH / imageSize.height, 1);
+            return {
+                x: (containerW - imageSize.width * scale) / 2,
+                y: (containerH - imageSize.height * scale) / 2,
+                scale,
+            };
+        };
+
+        const PEN_COLORS = { black: '#000', red: '#ff0000', blue: '#0000ff' };
+        const PEN_WIDTH = 3;
+        const ERASER_WIDTH = 20;
+
+        // メモ書きレイヤー。点は「問題画像の画素座標」で保存するので、画面サイズや回転が変わっても画像とずれない
+        const CanvasLayer = ({ drawings = [], onDrawEnd, tool, color, isVisible, imageSize }) => {
+            const canvasRef = useRef(null);
+            const ctxRef = useRef(null);
+            const sizeRef = useRef({ w: 0, h: 0 });
+            const activePointer = useRef(null);
+            const currentStroke = useRef([]);
+            const latest = useRef({});
+            latest.current = { drawings, tool, color, isVisible, imageSize, onDrawEnd };
+
+            const frame = () => getImageFrame(sizeRef.current.w, sizeRef.current.h, latest.current.imageSize);
+            const toScreen = (p, f) => ({ x: f.x + p.x * f.scale, y: f.y + p.y * f.scale });
+            const toImage = (clientX, clientY) => {
+                const rect = canvasRef.current.getBoundingClientRect();
+                const f = frame();
+                return { x: (clientX - rect.left - f.x) / f.scale, y: (clientY - rect.top - f.y) / f.scale };
+            };
+
+            const applyStyle = (ctx, stroke) => {
+                if (stroke.tool === 'eraser') {
+                    ctx.globalCompositeOperation = 'destination-out';
+                    ctx.lineWidth = ERASER_WIDTH;
+                    ctx.strokeStyle = '#000';
+                    ctx.fillStyle = '#000';
+                } else {
+                    ctx.globalCompositeOperation = 'source-over';
+                    ctx.lineWidth = PEN_WIDTH;
+                    ctx.strokeStyle = PEN_COLORS[stroke.color] || '#000';
+                    ctx.fillStyle = PEN_COLORS[stroke.color] || '#000';
+                }
+            };
+
+            const drawStroke = (ctx, stroke, f) => {
+                const pts = stroke.points;
+                if (!pts || pts.length < 1) return;
+                ctx.save();
+                applyStyle(ctx, stroke);
+                const first = toScreen(pts[0], f);
+                const last = toScreen(pts[pts.length - 1], f);
+                if (pts.length === 1 || (stroke.tool === 'line' && first.x === last.x && first.y === last.y)) {
+                    // タップだけの場合は点を打つ
+                    ctx.beginPath();
+                    ctx.arc(first.x, first.y, ctx.lineWidth / 2, 0, Math.PI * 2);
+                    ctx.fill();
+                } else {
+                    ctx.beginPath();
+                    ctx.moveTo(first.x, first.y);
+                    if (stroke.tool === 'line') {
+                        ctx.lineTo(last.x, last.y);
+                    } else {
+                        for (let i = 1; i < pts.length; i++) {
+                            const p = toScreen(pts[i], f);
+                            ctx.lineTo(p.x, p.y);
+                        }
+                    }
+                    ctx.stroke();
+                }
+                ctx.restore();
+            };
+
+            const redrawAll = (extraStroke) => {
+                const canvas = canvasRef.current;
+                const ctx = ctxRef.current;
+                if (!canvas || !ctx) return;
+                const f = frame();
+                ctx.clearRect(0, 0, sizeRef.current.w, sizeRef.current.h);
+                const list = Array.isArray(latest.current.drawings) ? latest.current.drawings : [];
+                list.forEach(stroke => {
+                    if (stroke.tool === 'clear') ctx.clearRect(0, 0, sizeRef.current.w, sizeRef.current.h);
+                    else drawStroke(ctx, stroke, f);
+                });
+                if (extraStroke) drawStroke(ctx, extraStroke, f);
+            };
+
+            // 親要素のサイズ変化（ウィンドウ・回転・ツールバー開閉など）に追従
+            useEffect(() => {
+                const canvas = canvasRef.current;
+                if (!canvas) return;
+                const parent = canvas.parentElement;
+                const updateSize = () => {
+                    const w = parent.clientWidth;
+                    const h = parent.clientHeight;
+                    const dpr = window.devicePixelRatio || 1;
+                    canvas.width = Math.max(1, Math.round(w * dpr));
+                    canvas.height = Math.max(1, Math.round(h * dpr));
+                    canvas.style.width = `${w}px`;
+                    canvas.style.height = `${h}px`;
+                    const ctx = canvas.getContext('2d');
+                    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                    ctx.lineCap = 'round';
+                    ctx.lineJoin = 'round';
+                    ctxRef.current = ctx;
+                    sizeRef.current = { w, h };
+                    redrawAll(activePointer.current !== null ? { tool: latest.current.tool, color: latest.current.color, points: currentStroke.current } : null);
+                };
+                updateSize();
+                let observer = null;
+                if (typeof ResizeObserver !== 'undefined') {
+                    observer = new ResizeObserver(updateSize);
+                    observer.observe(parent);
+                } else {
+                    window.addEventListener('resize', updateSize);
+                }
+                return () => {
+                    if (observer) observer.disconnect();
+                    else window.removeEventListener('resize', updateSize);
+                };
+            }, []);
+
+            useEffect(() => { redrawAll(); }, [drawings, imageSize]);
+
+            const handlePointerDown = (e) => {
+                if (!isVisible || activePointer.current !== null) return; // 2本目の指は無視
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+                activePointer.current = e.pointerId;
+                currentStroke.current = [toImage(e.clientX, e.clientY)];
+                redrawAll({ tool, color, points: currentStroke.current });
+            };
+
+            const handlePointerMove = (e) => {
+                if (activePointer.current !== e.pointerId) return;
+                const events = e.nativeEvent.getCoalescedEvents ? e.nativeEvent.getCoalescedEvents() : [];
+                const samples = events.length > 0 ? events : [e];
+                const ctx = ctxRef.current;
+                const f = frame();
+                samples.forEach(ev => {
+                    const prev = currentStroke.current[currentStroke.current.length - 1];
+                    const pos = toImage(ev.clientX, ev.clientY);
+                    currentStroke.current.push(pos);
+                    if (tool !== 'line' && ctx && prev) {
+                        // フリーハンドと消しゴムは差分だけ描く（線が多くても重くならない）
+                        drawStroke(ctx, { tool, color, points: [prev, pos] }, f);
+                    }
+                });
+                if (tool === 'line') redrawAll({ tool, color, points: currentStroke.current });
+            };
+
+            const finishStroke = (e) => {
+                if (activePointer.current === null || (e && e.pointerId !== activePointer.current)) return;
+                activePointer.current = null;
+                const points = currentStroke.current;
+                currentStroke.current = [];
+                if (points.length > 0) {
+                    const stroke = tool === 'line'
+                        ? { tool, color, points: [points[0], points[points.length - 1]] }
+                        : { tool, color, points };
+                    latest.current.onDrawEnd(stroke);
+                }
+            };
+
+            return (
+                <div className={`absolute inset-0 w-full h-full z-10 ${!isVisible ? 'pointer-events-none' : ''}`} style={{ touchAction: 'none' }}>
+                    <canvas
+                        ref={canvasRef}
+                        onPointerDown={handlePointerDown}
+                        onPointerMove={handlePointerMove}
+                        onPointerUp={finishStroke}
+                        onPointerCancel={finishStroke}
+                        onLostPointerCapture={finishStroke}
+                        className={`w-full h-full touch-none ${tool === 'eraser' ? 'cursor-eraser' : 'cursor-pen'}`}
+                    />
+                </div>
+            );
+        };
+
+        const QuestionListItem = forwardRef(({ q, isActive, isAnswered, isBookmarked, userAnswer, onClick }, ref) => {
+            let answerText = "";
+            if (isAnswered) {
+                if (q.type === 'choice' && userAnswer !== undefined) {
+                    answerText = `${getCircledNumber(userAnswer)}${q.options[userAnswer]}`; 
+                } else if (userAnswer) {
+                    answerText = userAnswer;
+                }
+            }
+            // 配色を青ベースに変更
+            const bgClass = isActive ? 'bg-blue-100' : (isAnswered ? 'bg-gray-100' : 'bg-white');
+            const textClass = isAnswered ? 'text-gray-500' : 'text-gray-800';
+
+            return (
+                <button ref={ref} onClick={onClick} className={`w-full border-b border-gray-200 flex items-stretch text-left h-20 transition-colors ${bgClass} ${textClass} hover:bg-blue-50 group`}>
+                    <div className={`w-1 shrink-0 ${isActive ? 'bg-blue-600' : isBookmarked ? 'bg-blue-400' : 'bg-transparent'}`}></div>
+                    <div className="flex-1 p-2 relative overflow-hidden h-full grid grid-cols-[1fr_auto] grid-rows-2 gap-x-2">
+                        <div className="flex items-center space-x-2 col-start-1 row-start-1 self-start">
+                            <span className={`text-2xl font-bold leading-none font-number ${isActive ? 'text-blue-600' : isAnswered ? 'text-gray-500' : 'text-gray-700'}`}>{String(q.id).padStart(2, '0')}</span>
+                            <span className="text-xs text-gray-400">{q.points}点</span>
+                        </div>
+                        <div className="col-start-2 row-start-1 row-end-3 w-16 h-full bg-white border border-gray-200 flex items-center justify-center overflow-hidden self-center rounded shadow-sm">
+                             <AsyncImage srcs={q.imageSrcs} className="w-full h-full object-cover" />
+                        </div>
+                        <div className="col-start-1 row-start-2 flex items-end self-end h-full relative w-full overflow-hidden">
+                            <div className="flex items-center w-full gap-2">
+                                {/* ブックマークもテーマに合わせて青系に変更 */}
+                                {isBookmarked && <div className="text-blue-500 flex-shrink-0"><i className="fas fa-bookmark text-xl"></i></div>}
+                                {isAnswered && <span className="text-sm font-bold truncate flex-1 min-w-0 text-left">{answerText}</span>}
+                            </div>
+                        </div>
+                    </div>
+                </button>
+            );
+        });
+
+        // ====================================================================
+        // 共通の小物
+        // ====================================================================
+        const Logo = ({ className = 'h-6 md:h-8' }) => (
+            <div className={className}><img src="deco/logo.png" alt="ロゴ" className="h-full object-contain" onError={(e) => e.target.style.display = 'none'} /></div>
+        );
+
+        const DemoBadge = () => backend.mode === 'demo' ? (
+            <div className="fixed bottom-2 left-1/2 -translate-x-1/2 z-[70] bg-amber-100 border border-amber-400 text-amber-900 text-[11px] md:text-xs px-3 py-1 rounded-full shadow pointer-events-none whitespace-nowrap">
+                <i className="fas fa-flask mr-1"></i>デモモード（Firebase未設定：同じブラウザのタブ間だけで通信）
+            </div>
+        ) : null;
+
+        // 長押しで実行するボタン（押している間ゲージが伸びる）。完了判定はタイマーで行う（描画が止まっていても確実に動く）
+        const HoldButton = ({ holdMs, onComplete, className, children, disabled }) => {
+            const [progress, setProgress] = useState(0);
+            const startRef = useRef(null);
+            const doneTimer = useRef(null);
+            const tickTimer = useRef(null);
+            const onCompleteRef = useRef(onComplete);
+            onCompleteRef.current = onComplete;
+            const stop = () => {
+                startRef.current = null;
+                clearTimeout(doneTimer.current);
+                clearInterval(tickTimer.current);
+                setProgress(0);
+            };
+            const start = (e) => {
+                if (disabled || startRef.current !== null) return;
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+                startRef.current = Date.now();
+                tickTimer.current = setInterval(() => {
+                    if (startRef.current !== null) setProgress(Math.min(1, (Date.now() - startRef.current) / holdMs));
+                }, 50);
+                doneTimer.current = setTimeout(() => { stop(); onCompleteRef.current(); }, holdMs);
+            };
+            useEffect(() => stop, []);
+            const secondsLeft = Math.max(1, Math.ceil((1 - progress) * holdMs / 1000));
+            return (
+                <button
+                    type="button"
+                    disabled={disabled}
+                    onPointerDown={start}
+                    onPointerUp={stop}
+                    onPointerCancel={stop}
+                    onLostPointerCapture={stop}
+                    onContextMenu={(e) => e.preventDefault()}
+                    className={`relative overflow-hidden select-none ${className}`}
+                    style={{ touchAction: 'none' }}
+                >
+                    <span className="absolute inset-y-0 left-0 bg-red-900/40" style={{ width: `${progress * 100}%` }}></span>
+                    <span className="relative">{progress > 0 ? `そのまま押し続けてください…${secondsLeft}` : children}</span>
+                </button>
+            );
+        };
+
+        const FullOverlay = ({ children, tone = 'blue' }) => (
+            <div className={`fixed inset-0 z-[60] flex items-center justify-center flex-col text-white text-center p-6 ${tone === 'dark' ? 'bg-slate-900' : 'bg-blue-900'}`} style={{ touchAction: 'none' }}>
+                {children}
+            </div>
+        );
+
+        const LoadingScreen = ({ text, sub }) => (
+            <div className="w-full h-full flex items-center justify-center bg-blue-50 text-xl font-bold flex-col">
+                <div className="mb-4"><i className="fas fa-spinner fa-spin text-4xl text-blue-600"></i></div>
+                <div className="text-blue-900">{text}</div>
+                {sub && <div className="text-sm text-blue-500 mt-2 font-normal">{sub}</div>}
+            </div>
+        );
+
+        // ====================================================================
+        // スタート画面（ハンドルネームと開始ボタンのみ）
+        // ====================================================================
+        const StartScreen = ({ onSubmit, busy, message }) => {
+            const [handleName, setHandleName] = useState(lsGet('last_name', '') || '');
+            const onNameChange = (e) => setHandleName(e.target.value.replace(/['";\\<>]/g, ''));
+            const submit = () => { if (!busy) onSubmit(handleName.trim()); };
+            return (
+                <div className="h-full overflow-y-auto relative z-20 custom-scrollbar grid-pattern">
+                    <div className="flex flex-col items-center justify-center min-h-full p-4">
+                        <div className="max-w-xl w-full bg-white/90 backdrop-blur p-6 md:p-10 space-y-8 shadow-xl rounded-2xl my-auto border border-blue-100">
+                            <div className="flex justify-center"><Logo className="h-12 md:h-16" /></div>
+                            <div className="bg-blue-50/50 p-4 md:p-6 rounded-xl border border-blue-200">
+                                <label className="block text-blue-900 font-bold mb-2 text-sm md:text-base">ハンドルネーム</label>
+                                <input
+                                    type="text"
+                                    className="w-full border-2 border-blue-200 p-2 md:p-3 rounded-lg focus:outline-none focus:border-blue-500 text-base md:text-lg bg-white"
+                                    placeholder="ここに入力してください"
+                                    value={handleName}
+                                    onChange={onNameChange}
+                                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) submit(); }}
+                                    maxLength={20}
+                                />
+                            </div>
+                            {message && <div className="text-center text-sm font-bold text-red-600">{message}</div>}
+                            <div className="flex justify-center">
+                                <button
+                                    onClick={submit}
+                                    disabled={busy || handleName.trim() === ''}
+                                    className="font-bold text-lg md:text-xl py-3 md:py-4 px-10 md:px-14 rounded-full shadow-lg transition-all bg-blue-600 hover:bg-blue-700 text-white hover:shadow-xl disabled:bg-gray-300 disabled:shadow-none disabled:cursor-not-allowed"
+                                >
+                                    {busy ? <><i className="fas fa-spinner fa-spin mr-2"></i>接続中...</> : '模試を受ける'}
+                                </button>
+                            </div>
+                        </div>
+                        <p className="text-[10px] md:text-xs text-gray-500 mt-4 text-center">
+                            このサイトは個人が制作した非公式のファン作品です。株式会社SCRAPおよび「謎解き能力検定（謎検）」とは一切関係ありません。
+                        </p>
+                    </div>
+                </div>
+            );
+        };
+
+        const ClosedScreen = ({ onBack }) => (
+            <div className="h-full flex items-center justify-center grid-pattern p-4 relative z-20">
+                <div className="bg-white/90 rounded-2xl shadow-xl border border-blue-100 p-8 md:p-12 text-center max-w-md w-full">
+                    <Logo className="h-10 md:h-12 mx-auto mb-6 flex justify-center" />
+                    <div className="text-2xl md:text-3xl font-bold text-blue-900 mb-3">終了しました</div>
+                    <p className="text-gray-600 text-sm md:text-base">この回の試験はすでに終了しています。</p>
+                    <button onClick={onBack} className="mt-8 text-sm text-blue-600 underline">トップに戻る</button>
+                </div>
+            </div>
+        );
+
+        // ====================================================================
+        // 試験画面
+        // ====================================================================
+        const ExamScreen = ({ userName, questions, remainingMs, savedAnswers, storageKey, onSubmitAnswer, onResetAnswer, onCurrentChange, onFinishPress }) => {
+            // 確定済みの解答はサーバーから復元する。入力途中の値はこの画面の中だけで持つ
+            const [currentQIndex, setCurrentQIndex] = useState(() => {
+                const saved = lsGet(`${storageKey}_current`, 0);
+                return saved >= 0 && saved < questions.length ? saved : 0;
+            });
+            const [drafts, setDrafts] = useState({});
+            const [bookmarks, setBookmarks] = useState(() => lsGet(`${storageKey}_bookmarks`, {}) || {});
+            const [isMenuOpen, setIsMenuOpen] = useState(false);
+            const [drawings, setDrawings] = useState(() => lsGet(`${storageKey}_drawings`, {}) || {});
+            const [redoStack, setRedoStack] = useState({});
+            const [tool, setTool] = useState('pencil');
+            const [color, setColor] = useState('black');
+            const [isToolbarVisible, setIsToolbarVisible] = useState(true);
+            const [modalConfig, setModalConfig] = useState({ isOpen: false, message: '', onConfirm: () => {} });
+            const itemRefs = useRef({});
+
+            const currentQ = questions[currentQIndex] || null;
+            const locked = useMemo(() => {
+                const m = {};
+                Object.entries(savedAnswers || {}).forEach(([id, a]) => { if (a && a.locked) m[id] = true; });
+                return m;
+            }, [savedAnswers]);
+            const valueOf = (id) => (locked[id] ? savedAnswers[id].v : drafts[id]);
+
+            // メモ・ブックマーク・表示中の問題は端末に保存（再読み込みしても残る）
+            useEffect(() => {
+                const t = setTimeout(() => lsSet(`${storageKey}_drawings`, drawings), 400);
+                return () => clearTimeout(t);
+            }, [drawings, storageKey]);
+            useEffect(() => { lsSet(`${storageKey}_bookmarks`, bookmarks); }, [bookmarks, storageKey]);
+            useEffect(() => {
+                lsSet(`${storageKey}_current`, currentQIndex);
+                if (currentQ) onCurrentChange(currentQ.id);
+            }, [currentQIndex]);
+
+            useEffect(() => {
+                if (!currentQ) return;
+                const element = itemRefs.current[currentQ.id];
+                if (element) element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, [currentQIndex, currentQ]);
+
+            const handleAnswerChange = (val) => {
+                if (!currentQ || locked[currentQ.id]) return;
+                setDrafts(prev => ({ ...prev, [currentQ.id]: val }));
+            };
+
+            const canSubmit = !!currentQ && !locked[currentQ.id] && hasValue(drafts[currentQ.id]);
+            const unsubmittedCount = questions.filter(q => !locked[q.id] && hasValue(drafts[q.id])).length;
+
+            const submitAnswer = () => {
+                if (!canSubmit) return;
+                const submittedIndex = currentQIndex;
+                onSubmitAnswer(currentQ, drafts[currentQ.id]);
+                setTimeout(() => {
+                    setCurrentQIndex(idx => idx !== submittedIndex ? idx : (submittedIndex + 1) % questions.length);
+                }, 300);
+            };
+
+            const handleInputKeyDown = (e) => {
+                if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                e.preventDefault();
+                submitAnswer();
+            };
+
+            const resetAnswer = () => {
+                if (!currentQ || !locked[currentQ.id]) return;
+                setDrafts(prev => ({ ...prev, [currentQ.id]: savedAnswers[currentQ.id].v })); // 直前の答えを入力欄に戻す
+                onResetAnswer(currentQ);
+            };
+            const toggleBookmark = (id) => setBookmarks(prev => ({ ...prev, [id]: !prev[id] }));
+            const navigate = (direction) => {
+                if (direction === 'prev' && currentQIndex > 0) setCurrentQIndex(curr => curr - 1);
+                if (direction === 'next' && currentQIndex < questions.length - 1) setCurrentQIndex(curr => curr + 1);
+            };
+            const confirmAction = (message, action) => {
+                setModalConfig({ isOpen: true, message, onConfirm: () => { action(); setModalConfig(prev => ({ ...prev, isOpen: false })); } });
+            };
+
+            useEffect(() => {
+                const handleKeyDown = (e) => {
+                    if (e.target.tagName === 'INPUT') return;
+                    if (e.key === 'ArrowLeft') navigate('prev');
+                    if (e.key === 'ArrowRight') navigate('next');
+                };
+                window.addEventListener('keydown', handleKeyDown);
+                return () => window.removeEventListener('keydown', handleKeyDown);
+            }, [currentQIndex]);
+
+            const handleDrawEnd = useCallback((qId, newStroke) => {
+                if (!qId) return;
+                setDrawings(prev => ({ ...prev, [qId]: [...(prev[qId] || []), newStroke] }));
+                setRedoStack(prev => { const next = { ...prev }; delete next[qId]; return next; });
+            }, []);
+
+            const undo = () => {
+                if (!currentQ) return;
+                const qDrawings = drawings[currentQ.id] || [];
+                if (qDrawings.length === 0) return;
+                const last = qDrawings[qDrawings.length - 1];
+                setDrawings(prev => ({ ...prev, [currentQ.id]: qDrawings.slice(0, -1) }));
+                setRedoStack(prev => ({ ...prev, [currentQ.id]: [...(prev[currentQ.id] || []), last] }));
+            };
+            const redo = () => {
+                if (!currentQ) return;
+                const qRedos = redoStack[currentQ.id] || [];
+                if (qRedos.length === 0) return;
+                const toRestore = qRedos[qRedos.length - 1];
+                setRedoStack(prev => ({ ...prev, [currentQ.id]: qRedos.slice(0, -1) }));
+                setDrawings(prev => ({ ...prev, [currentQ.id]: [...(prev[currentQ.id] || []), toRestore] }));
+            };
+            const clearAll = () => {
+                if (!currentQ) return;
+                const qDrawings = drawings[currentQ.id] || [];
+                if (qDrawings.length === 0 || qDrawings[qDrawings.length - 1].tool === 'clear') return;
+                setDrawings(prev => ({ ...prev, [currentQ.id]: [...qDrawings, { tool: 'clear', color: 'none', points: [] }] }));
+                setRedoStack(prev => { const next = { ...prev }; delete next[currentQ.id]; return next; });
+            };
+
+            const finishMessage = (unsubmittedCount > 0 ? `「解答」を押していない入力が${unsubmittedCount}問あります（採点されません）。` : '')
+                + '受検を終了すると、解答の変更はできなくなります。本当に終了しますか？';
+
+            return (
+                <div className="flex flex-col h-full font-sans relative z-20 overflow-hidden bg-transparent">
+                    <ConfirmationModal isOpen={modalConfig.isOpen} message={modalConfig.message} onConfirm={modalConfig.onConfirm} onCancel={() => setModalConfig(prev => ({ ...prev, isOpen: false }))} />
+
+                    <div className="bg-white border-b-2 border-blue-500 h-14 md:h-20 flex items-center justify-between px-2 md:px-4 shrink-0 z-20 shadow-sm">
+                        <div className="flex items-center space-x-2 md:space-x-4 min-w-0">
+                            <Logo />
+                            <div className="text-xs text-gray-500 hidden md:block truncate">ユーザーネーム: {userName}</div>
+                            <button onClick={() => confirmAction(finishMessage, onFinishPress)} className="border border-gray-400 text-gray-700 px-2 py-0.5 md:px-3 md:py-1 text-[10px] md:text-xs hover:bg-gray-100 whitespace-nowrap rounded">受検を終了する &gt;</button>
+                        </div>
+                        <div className="flex items-end shrink-0 ml-2">
+                            <span className="text-xs md:text-base text-gray-600 mr-1 md:mr-2 mb-1 whitespace-nowrap">残り</span>
+                            <span className="font-timer text-3xl sm:text-4xl md:text-6xl leading-none text-blue-900">{formatMs(remainingMs)}</span>
+                        </div>
+                    </div>
+
+                    <div className="flex flex-1 overflow-hidden relative">
+                        <div className="flex-1 flex flex-col relative z-0 h-full overflow-hidden">
+                            <div className="flex-1 flex items-center justify-center p-2 overflow-hidden relative bg-blue-50/50 grid-pattern">
+                                <div className="w-full h-full max-w-5xl relative flex items-center justify-center">
+                                    {currentQIndex > 0 && <button onClick={() => navigate('prev')} className="absolute left-0 top-1/2 -translate-y-1/2 z-30 bg-white hover:bg-blue-50 rounded-full p-1 md:p-2 text-blue-600 shadow-lg transform -translate-x-1/2 md:translate-x-0 w-12 h-12 md:w-16 md:h-16 flex items-center justify-center border border-blue-100"><i className="fas fa-chevron-left text-2xl md:text-3xl"></i><div className="absolute -bottom-4 text-[10px] md:text-xs text-center font-number bg-white/80 px-1 rounded text-blue-800">{String(currentQIndex).padStart(2, '0')}</div></button>}
+                                    {currentQIndex < questions.length - 1 && <button onClick={() => navigate('next')} className="absolute right-0 top-1/2 -translate-y-1/2 z-30 bg-white hover:bg-blue-50 rounded-full p-1 md:p-2 text-blue-600 shadow-lg transform translate-x-1/2 md:translate-x-0 w-12 h-12 md:w-16 md:h-16 flex items-center justify-center border border-blue-100"><i className="fas fa-chevron-right text-2xl md:text-3xl"></i><div className="absolute -bottom-4 text-[10px] md:text-xs text-center font-number bg-white/80 px-1 rounded text-blue-800">{String(currentQIndex + 2).padStart(2, '0')}</div></button>}
+
+                                    <div className="relative w-full h-full select-none flex items-center justify-center bg-white shadow-lg border border-gray-200 rounded-lg overflow-hidden">
+                                        <AsyncImage srcs={currentQ ? currentQ.imageSrcs : []} alt={`Problem ${currentQ ? currentQ.id : ''}`} className="max-w-full max-h-full object-contain pointer-events-none" fallback={<div className="absolute inset-0 w-full h-full bg-blue-50 flex-col items-center justify-center text-blue-300 border-2 border-dashed border-blue-200 flex"><i className="fas fa-image text-4xl mb-2"></i><span className="text-xl font-bold text-blue-400">問題 {currentQ ? currentQ.id : ''}</span><span className="text-xs mt-2">画像を読み込めませんでした</span></div>} />
+                                        <div className="absolute inset-0 w-full h-full"><CanvasLayer drawings={drawings[currentQ ? currentQ.id : ''] || []} onDrawEnd={(stroke) => handleDrawEnd(currentQ ? currentQ.id : null, stroke)} tool={tool} color={color} isVisible={isToolbarVisible} imageSize={currentQ ? currentQ.imageSize : null} /></div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="bg-white border-t border-gray-300 p-2 shrink-0 z-20 shadow-[0_-2px_10px_rgba(0,0,0,0.1)]">
+                                <div className="flex justify-center items-center mb-2 bg-gray-100 py-1 px-2 rounded-lg mx-auto min-w-max max-w-full overflow-x-auto custom-scrollbar w-fit">
+                                    <button onClick={() => setIsToolbarVisible(!isToolbarVisible)} className={`w-8 h-8 md:w-10 md:h-10 flex items-center justify-center rounded border border-transparent text-gray-600 hover:bg-gray-200 ${isToolbarVisible ? 'text-blue-600' : ''}`}><i className={`fas ${isToolbarVisible ? 'fa-eye' : 'fa-eye-slash'} text-sm md:text-lg`}></i></button>
+                                    <div className={`flex items-center space-x-1 md:space-x-2 ${isToolbarVisible ? '' : 'invisible pointer-events-none'}`}>
+                                        <div className="w-px h-5 md:h-6 bg-gray-300 mx-1"></div>
+                                        <button onClick={() => setTool('pencil')} className={`w-8 h-8 md:w-10 md:h-10 flex items-center justify-center rounded border ${tool === 'pencil' ? 'border-blue-500 bg-blue-50 text-blue-600' : 'border-transparent text-gray-600 hover:bg-gray-200'}`}><i className="fas fa-pencil-alt text-sm md:text-lg"></i></button>
+                                        <button onClick={() => setTool('line')} className={`w-8 h-8 md:w-10 md:h-10 flex items-center justify-center rounded border ${tool === 'line' ? 'border-blue-500 bg-blue-50 text-blue-600' : 'border-transparent text-gray-600 hover:bg-gray-200'}`}><i className="fas fa-slash text-sm md:text-lg"></i></button>
+                                        <button onClick={() => setTool('eraser')} className={`w-8 h-8 md:w-10 md:h-10 flex items-center justify-center rounded border ${tool === 'eraser' ? 'border-blue-500 bg-blue-50 text-blue-600' : 'border-transparent text-gray-600 hover:bg-gray-200'}`}><i className="fas fa-eraser text-sm md:text-lg"></i></button>
+                                        <div className="w-px h-5 md:h-6 bg-gray-300 mx-1"></div>
+                                        <button onClick={() => setColor('black')} className={`w-6 h-6 md:w-8 md:h-8 rounded-full border-2 mx-0.5 md:mx-1 flex items-center justify-center ${color === 'black' ? 'border-blue-500 scale-110' : 'border-transparent opacity-70 hover:opacity-100'}`}><div className="w-full h-full rounded-full border border-gray-300 bg-black"></div></button>
+                                        <button onClick={() => setColor('red')} className={`w-6 h-6 md:w-8 md:h-8 rounded-full border-2 mx-0.5 md:mx-1 flex items-center justify-center ${color === 'red' ? 'border-blue-500 scale-110' : 'border-transparent opacity-70 hover:opacity-100'}`}><div className="w-full h-full rounded-full border border-gray-300 bg-red-600"></div></button>
+                                        <button onClick={() => setColor('blue')} className={`w-6 h-6 md:w-8 md:h-8 rounded-full border-2 mx-0.5 md:mx-1 flex items-center justify-center ${color === 'blue' ? 'border-blue-500 scale-110' : 'border-transparent opacity-70 hover:opacity-100'}`}><div className="w-full h-full rounded-full border border-gray-300 bg-blue-600"></div></button>
+                                        <div className="w-px h-5 md:h-6 bg-gray-300 mx-1"></div>
+                                        <button onClick={undo} className="w-8 h-8 md:w-10 md:h-10 flex items-center justify-center rounded border border-transparent text-gray-600 hover:bg-gray-200"><i className="fas fa-undo text-sm md:text-lg"></i></button>
+                                        <button onClick={redo} className="w-8 h-8 md:w-10 md:h-10 flex items-center justify-center rounded border border-transparent text-gray-600 hover:bg-gray-200"><i className="fas fa-redo text-sm md:text-lg"></i></button>
+                                        <button onClick={clearAll} className="w-8 h-8 md:w-10 md:h-10 flex items-center justify-center rounded border border-transparent text-gray-600 hover:bg-gray-200"><i className="fas fa-trash-alt text-sm md:text-lg"></i></button>
+                                    </div>
+                                </div>
+
+                                <div className="flex flex-row items-stretch space-x-2 max-w-4xl mx-auto h-12 md:h-14">
+                                    <button onClick={() => currentQ && toggleBookmark(currentQ.id)} className={`flex flex-col items-center justify-center px-1 md:p-2 w-10 md:w-14 shrink-0 ${currentQ && bookmarks[currentQ.id] ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-gray-600'} transition-colors rounded-sm`}>
+                                        <div className="text-[8px] md:text-[9px] mb-0.5 whitespace-nowrap">後で確認</div>
+                                        <i className={`fas fa-bookmark text-sm md:text-xl ${currentQ && bookmarks[currentQ.id] ? 'text-white' : 'text-gray-400'}`}></i>
+                                    </button>
+
+                                    <div className="flex-1 border-2 border-black flex items-center px-2 md:px-4 relative bg-gray-100 overflow-hidden rounded-sm">
+                                        {currentQ && currentQ.type === 'text' ? (
+                                            <input type="text" placeholder={locked[currentQ.id] ? '' : '解答入力'} value={hasValue(valueOf(currentQ.id)) ? valueOf(currentQ.id) : ''} onChange={(e) => handleAnswerChange(e.target.value)} onKeyDown={handleInputKeyDown} disabled={!!locked[currentQ.id]} className="w-full h-full bg-transparent text-lg md:text-xl outline-none disabled:text-gray-500" />
+                                        ) : (
+                                            <div className="flex space-x-2 md:space-x-4 w-full h-full items-center overflow-x-auto no-scrollbar">
+                                                {currentQ && currentQ.options.map((opt, idx) => {
+                                                    const selected = valueOf(currentQ.id) === idx;
+                                                    return (
+                                                        <button key={idx} disabled={!!locked[currentQ.id]} onClick={() => handleAnswerChange(idx)} className={`flex items-center space-x-1 px-1.5 py-1 rounded whitespace-nowrap ${selected ? 'text-blue-600 font-bold bg-blue-50' : 'text-gray-600 hover:bg-gray-200'}`}>
+                                                            <span className={`w-3 h-3 md:w-4 md:h-4 rounded-full border flex-shrink-0 ${selected ? 'bg-blue-600 border-blue-600' : 'border-gray-400'}`}></span>
+                                                            <span className="text-sm md:text-base">{getCircledNumber(idx)} {opt}</span>
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    <div className="w-20 md:w-32 shrink-0">
+                                        {currentQ && locked[currentQ.id] ? (
+                                            <button onClick={resetAnswer} className="w-full h-full border-2 border-blue-600 text-blue-600 font-bold hover:bg-blue-50 text-sm md:text-lg rounded-sm transition-colors">リセット</button>
+                                        ) : (
+                                            <button onClick={submitAnswer} disabled={!canSubmit} className="w-full h-full border-2 border-blue-800 text-blue-800 font-bold bg-white hover:bg-blue-50 text-sm md:text-lg shadow-sm rounded-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white">解答</button>
+                                        )}
+                                    </div>
+                                </div>
+                                <div className="md:hidden mt-1 text-center">
+                                    <button onClick={() => setIsMenuOpen(true)} className="text-[10px] font-bold flex items-center justify-center w-full py-1 bg-white border shadow-sm text-gray-500 rounded"><i className="fas fa-list-ol mr-1"></i> 問題一覧を見る</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="hidden md:flex w-64 bg-white border-l border-gray-300 flex-col shrink-0 overflow-hidden h-full">
+                            <div className="flex-1 overflow-y-auto custom-scrollbar pb-20">
+                                {questions.map((q, idx) => (
+                                    <QuestionListItem key={q.id} ref={(el) => itemRefs.current[q.id] = el} q={q} isActive={currentQIndex === idx} isAnswered={!!locked[q.id]} isBookmarked={!!bookmarks[q.id]} userAnswer={valueOf(q.id)} onClick={() => setCurrentQIndex(idx)} />
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+
+                    {isMenuOpen && (
+                        <div className="fixed inset-0 z-50 bg-blue-900/80 flex items-center justify-center p-4 backdrop-blur-sm">
+                            <div className="bg-white w-full h-full max-w-md rounded-lg overflow-hidden flex flex-col relative shadow-2xl">
+                                <div className="p-4 border-b flex justify-between items-center bg-gray-100">
+                                    <span className="font-bold text-blue-900">問題一覧</span>
+                                    <button onClick={() => setIsMenuOpen(false)}><i className="fas fa-times text-2xl text-gray-600"></i></button>
+                                </div>
+                                <div className="flex-1 overflow-y-auto p-2">
+                                    {questions.map((q, idx) => (
+                                        <QuestionListItem key={q.id} q={q} isActive={currentQIndex === idx} isAnswered={!!locked[q.id]} isBookmarked={!!bookmarks[q.id]} userAnswer={valueOf(q.id)} onClick={() => { setCurrentQIndex(idx); setIsMenuOpen(false); }} />
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        // ====================================================================
+        // 結果画面（個人成績＋順位表）
+        // ====================================================================
+        const ResultScreen = ({ me, userName, questions, answerKey, players, session }) => {
+            const [modalState, setModalState] = useState(null);
+
+            const grading = useMemo(() => questions.map(q => {
+                const a = (me && me.answers && me.answers[q.id]) || null;
+                const value = a && a.locked ? a.v : undefined;
+                return {
+                    q,
+                    id: q.id,
+                    points: q.points,
+                    userAns: displayAnswer(q, value),
+                    correctAns: displayCorrect(q, answerKey),
+                    isCorrect: isCorrectAnswer(q, value, answerKey),
+                };
+            }), [me, questions, answerKey]);
+
+            const totalScore = grading.reduce((s, g) => s + (g.isCorrect ? g.points : 0), 0);
+            const correctCount = grading.filter(g => g.isCorrect).length;
+            const maxScore = questions.reduce((s, q) => s + q.points, 0);
+
+            const ranking = useMemo(() => rankPlayers(players, questions, session), [players, questions, session]);
+            const myRank = ranking.find(p => me && p.id === me.id);
+            const elapsed = (p) => formatMs(p.finishTime);
+
+            const current = modalState ? grading[modalState.index] : null;
+            const isScrollMode = modalState && modalState.type === 'explanation';
+            const move = (d) => setModalState(s => ({ ...s, index: (s.index + d + grading.length) % grading.length }));
+
+            return (
+                <div className="flex flex-col h-full font-sans overflow-hidden relative z-20 bg-transparent">
+                    <div className="bg-white border-b-2 border-blue-500 h-12 md:h-14 flex items-center justify-between px-2 md:px-4 shrink-0 z-20">
+                        <div className="flex items-center space-x-2 md:space-x-4">
+                            <Logo />
+                            <div className="text-xs text-gray-500 hidden md:block">ユーザーネーム: {userName}</div>
+                        </div>
+                    </div>
+
+                    <div className="border-b-4 border-blue-600 p-3 md:p-4 bg-white shrink-0 shadow-sm text-center flex flex-row flex-wrap justify-center items-center gap-x-3 md:gap-x-6 gap-y-1">
+                        {myRank && <div className="text-lg sm:text-2xl md:text-4xl font-bold text-gray-800 whitespace-nowrap">順位: <span className="text-blue-600 font-number">{myRank.rank}</span><span className="text-sm md:text-xl text-gray-500"> / {ranking.length}人</span></div>}
+                        <div className="text-sm sm:text-lg md:text-2xl font-bold text-gray-600 font-number whitespace-nowrap">正解: {correctCount} / {questions.length}問</div>
+                        <div className="text-sm sm:text-lg md:text-2xl font-bold text-gray-600 font-number whitespace-nowrap">得点: {totalScore} / {maxScore}点</div>
+                        {myRank && <div className="text-sm sm:text-lg md:text-2xl font-bold text-gray-600 font-number whitespace-nowrap">時間: {elapsed(myRank)}</div>}
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto p-2 md:p-8 grid-pattern custom-scrollbar">
+                        <div className="max-w-5xl mx-auto bg-white shadow-xl rounded-xl overflow-hidden border border-blue-100">
+                            <table className="w-full text-left border-collapse text-sm md:text-base">
+                                <thead className="bg-blue-50 border-b border-blue-200">
+                                    <tr>
+                                        <th className="p-2 md:p-3 text-center w-10 md:w-16 text-blue-900">No.</th>
+                                        <th className="p-2 md:p-3 text-center w-14 text-blue-900">点数</th>
+                                        <th className="p-2 md:p-3 w-1/4 text-blue-900">正解</th>
+                                        <th className="p-2 md:p-3 w-1/4 text-blue-900">あなたの答え</th>
+                                        <th className="p-2 md:p-3 text-center w-10 md:w-16 text-blue-900">判定</th>
+                                        <th className="p-2 md:p-3 text-center w-16 md:w-24 text-blue-900">問題</th>
+                                        <th className="p-2 md:p-3 text-center w-16 md:w-24 text-blue-900">解説</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {grading.map((row, idx) => (
+                                        <tr key={row.id} className="border-b border-gray-100 hover:bg-blue-50 transition-colors">
+                                            <td className="p-2 md:p-3 text-center font-bold text-blue-800 font-number">{row.id}</td>
+                                            <td className="p-2 md:p-3 text-center text-gray-600">{row.points}点</td>
+                                            <td className="p-2 md:p-3 text-green-700 font-medium break-all">{row.correctAns}</td>
+                                            <td className="p-2 md:p-3 text-gray-800 break-all">{row.userAns}</td>
+                                            <td className="p-2 md:p-3 text-center">
+                                                {row.isCorrect ? <i className="fas fa-check-circle text-green-500 text-xl md:text-2xl"></i> : <i className="fas fa-times-circle text-red-500 text-xl md:text-2xl"></i>}
+                                            </td>
+                                            <td className="p-2 md:p-3 text-center">
+                                                <button onClick={() => setModalState({ index: idx, type: 'image' })} className="text-gray-500 hover:text-blue-600 transition-colors flex items-center justify-center w-full"><i className="far fa-image text-xl mr-1"></i><span className="text-xs font-bold">問題</span></button>
+                                            </td>
+                                            <td className="p-2 md:p-3 text-center">
+                                                <button onClick={() => setModalState({ index: idx, type: 'explanation' })} className="text-gray-500 hover:text-blue-600 transition-colors flex items-center justify-center w-full"><i className="fas fa-book-open text-xl mr-1"></i><span className="text-xs font-bold">解説</span></button>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+
+                        {/* 順位表 */}
+                        <div className="max-w-5xl mx-auto mt-6 md:mt-10 mb-10 bg-white shadow-xl rounded-xl overflow-hidden border border-blue-100">
+                            <div className="bg-blue-600 text-white font-bold px-4 py-3 text-base md:text-lg flex items-center justify-between">
+                                <span><i className="fas fa-trophy mr-2"></i>順位表</span>
+                                <span className="text-xs md:text-sm font-normal opacity-90">{RANK_BY === 'score' ? '得点' : '正解数'}が同じ場合は、早く終了した人が上位</span>
+                            </div>
+                            <table className="w-full text-left border-collapse text-sm md:text-base">
+                                <thead className="bg-blue-50 border-b border-blue-200">
+                                    <tr>
+                                        <th className="p-2 md:p-3 text-center w-14 text-blue-900">順位</th>
+                                        <th className="p-2 md:p-3 text-blue-900">ハンドルネーム</th>
+                                        <th className="p-2 md:p-3 text-center text-blue-900">正解数</th>
+                                        <th className="p-2 md:p-3 text-center text-blue-900">得点</th>
+                                        <th className="p-2 md:p-3 text-center text-blue-900">時間</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {ranking.map(p => {
+                                        const isMe = me && p.id === me.id;
+                                        return (
+                                            <tr key={p.id} className={`border-b border-gray-100 ${isMe ? 'bg-yellow-50 font-bold' : ''}`}>
+                                                <td className="p-2 md:p-3 text-center font-number text-lg text-blue-800">{p.rank}</td>
+                                                <td className="p-2 md:p-3 break-all">{p.name}{isMe && <span className="ml-2 text-xs bg-yellow-400 text-yellow-900 rounded px-1.5 py-0.5">あなた</span>}</td>
+                                                <td className="p-2 md:p-3 text-center font-number">{p.correct}</td>
+                                                <td className="p-2 md:p-3 text-center font-number">{p.score}</td>
+                                                <td className="p-2 md:p-3 text-center font-number">{elapsed(p)}</td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    {modalState && current && (
+                        <div className="fixed inset-0 z-50 bg-blue-900/90 flex items-center justify-center p-4 animate-fade-in backdrop-blur-sm" onClick={() => setModalState(null)}>
+                            <div className="relative w-full max-w-5xl h-full flex flex-col pointer-events-none">
+                                <div className="flex justify-end p-2 pointer-events-auto">
+                                    <button onClick={() => setModalState(null)} className="text-white hover:text-blue-200 transition-colors"><i className="fas fa-times text-3xl"></i></button>
+                                </div>
+                                <div className={`flex-1 relative pointer-events-auto bg-white rounded-xl mb-2 shadow-2xl ${isScrollMode ? 'overflow-y-auto custom-scrollbar' : 'overflow-hidden flex items-center justify-center'}`} onClick={e => e.stopPropagation()}>
+                                    {isScrollMode ? (
+                                        <MultiPageImage base={answerImageBase(current.id)} alt={`解説 No.${current.id}`} fallback={<div className="text-gray-500 p-4 text-center">解説画像が見つかりません</div>} />
+                                    ) : (
+                                        <AsyncImage srcs={current.q.imageSrcs} alt={`問題 No.${current.id}`} className="max-w-full max-h-full object-contain" mode="fit" fallback={<div className="text-gray-500 p-4 text-center">画像が見つかりません</div>} />
+                                    )}
+                                </div>
+                                <div className="bg-white rounded-full p-2 flex items-center justify-between pointer-events-auto shadow-xl select-none border border-blue-100" onClick={e => e.stopPropagation()}>
+                                    <button onClick={() => move(-1)} className="w-12 h-12 flex items-center justify-center rounded-full transition-colors text-blue-700 hover:bg-blue-50"><i className="fas fa-chevron-left text-2xl"></i></button>
+                                    <div className="flex flex-col items-center">
+                                        <div className="text-sm font-bold text-gray-500 mb-1">No.{current.id}</div>
+                                        <button onClick={() => setModalState(s => ({ ...s, type: s.type === 'image' ? 'explanation' : 'image' }))} className={`px-6 py-2 rounded-full font-bold text-white shadow transition-transform active:scale-95 flex items-center ${modalState.type === 'image' ? 'bg-blue-600 hover:bg-blue-700' : 'bg-green-600 hover:bg-green-700'}`}>
+                                            {modalState.type === 'image' ? <><i className="fas fa-book-open mr-2"></i>解説を見る</> : <><i className="far fa-image mr-2"></i>問題を見る</>}
+                                        </button>
+                                    </div>
+                                    <button onClick={() => move(1)} className="w-12 h-12 flex items-center justify-center rounded-full transition-colors text-blue-700 hover:bg-blue-50"><i className="fas fa-chevron-right text-2xl"></i></button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        // ====================================================================
+        // 管理者画面
+        // ====================================================================
+        const STATUS_LABEL = {
+            idle: { text: '開始前', cls: 'bg-gray-200 text-gray-700' },
+            paused: { text: '中断中', cls: 'bg-amber-200 text-amber-900' },
+            countdown: { text: 'カウントダウン中', cls: 'bg-green-200 text-green-900' },
+            running: { text: '試験中', cls: 'bg-green-600 text-white' },
+            finished: { text: '終了', cls: 'bg-blue-900 text-white' },
+        };
+
+        const ProgressGrid = ({ player, questions, correctIsRed }) => {
+            const answers = player.answers || {};
+            const okCls = correctIsRed ? 'bg-red-500 text-white border-red-600' : 'bg-blue-500 text-white border-blue-600';
+            const ngCls = correctIsRed ? 'bg-blue-500 text-white border-blue-600' : 'bg-red-500 text-white border-red-600';
+            return (
+                <div className="grid gap-[3px]" style={{ gridTemplateColumns: 'repeat(15, minmax(0, 1fr))' }}>
+                    {questions.map(q => {
+                        const a = answers[q.id];
+                        const viewing = !player.finishedAt && player.current === q.id;
+                        let cls = 'bg-gray-200 text-gray-500 border-gray-300';
+                        if (a && a.locked) cls = a.ok ? okCls : ngCls;
+                        if (viewing) cls = 'bg-yellow-300 text-yellow-900 border-yellow-500 ring-2 ring-yellow-400';
+                        return (
+                            <div key={q.id} title={`問題${q.id}`} className={`aspect-square rounded-sm border text-[9px] md:text-[10px] font-number flex items-center justify-center leading-none ${cls}`}>{q.id}</div>
+                        );
+                    })}
+                </div>
+            );
+        };
+
+        const AdminScreen = ({ session, phase, remainingMs, serverNow, players, questions, onLogout }) => {
+            const [correctIsRed, setCorrectIsRed] = useState(() => lsGet('admin_correct_red', true));
+            const [sortMode, setSortMode] = useState(() => lsGet('admin_sort', 'join'));
+            const [confirm, setConfirm] = useState(null);
+            const [busy, setBusy] = useState(false);
+            useEffect(() => lsSet('admin_correct_red', correctIsRed), [correctIsRed]);
+            useEffect(() => lsSet('admin_sort', sortMode), [sortMode]);
+
+            const editable = phase === 'idle' || phase === 'paused';
+            const names = useMemo(() => disambiguateNames(players), [players]);
+            const ranked = useMemo(() => rankPlayers(players, questions, session), [players, questions, session]);
+            const list = sortMode === 'rank' ? ranked : [...ranked].sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
+
+            const total = questions.length;
+            const loadedAll = players.filter(p => (p.loaded || 0) >= total).length;
+            const onlineCount = players.filter(p => p.online).length;
+            const finishedCount = players.filter(p => p.finishedAt).length;
+
+            const run = async (fn) => {
+                setBusy(true);
+                try { await fn(); } catch (e) { console.error(e); alert('サーバーへの書き込みに失敗しました。\n' + (e && e.message ? e.message : e)); }
+                finally { setBusy(false); }
+            };
+
+            const adjust = (delta) => run(() => backend.update(SESSION_PATH, {
+                remainingMs: Math.min(MAX_TIMER_MS, Math.max(0, (session.remainingMs || 0) + delta)),
+            }));
+            const resetTimer = () => run(() => backend.update(SESSION_PATH, { remainingMs: DEFAULT_TIMER_MS }));
+            const start = () => run(() => {
+                const now = serverNow();
+                const startAt = now + COUNTDOWN_MS;
+                return backend.update(SESSION_PATH, { status: 'running', startAt, endAt: startAt + session.remainingMs, round: session.round || 1 });
+            });
+            const pause = () => run(() => {
+                const now = serverNow();
+                const remain = now < session.startAt ? session.endAt - session.startAt : Math.max(0, session.endAt - now);
+                const ran = Math.max(0, Math.min(now, session.endAt) - session.startAt);
+                return backend.update(SESSION_PATH, { status: 'paused', remainingMs: remain, elapsedBaseMs: (session.elapsedBaseMs || 0) + ran });
+            });
+            const resetAll = () => run(async () => {
+                await backend.remove(PLAYERS_PATH);
+                await backend.set(SESSION_PATH, { status: 'idle', remainingMs: DEFAULT_TIMER_MS, round: (session.round || 1) + 1, startAt: 0, endAt: 0, elapsedBaseMs: 0 });
+            });
+
+            // 時間切れになったら状態を「終了」に確定させる（プレイヤー側は時刻で判断するので、これは記録用）
+            useEffect(() => {
+                if (phase === 'finished' && session.status === 'running') {
+                    backend.update(SESSION_PATH, { status: 'finished', remainingMs: 0 }).catch(() => {});
+                }
+            }, [phase, session.status]);
+
+            const status = STATUS_LABEL[phase];
+            const adjBtn = 'px-2 md:px-3 py-2 rounded-lg border-2 font-bold font-number text-sm md:text-base transition-colors disabled:opacity-30 disabled:cursor-not-allowed';
+
+            return (
+                <div className="flex flex-col h-full overflow-hidden relative z-20 bg-slate-50">
+                    <ConfirmationModal isOpen={!!confirm} message={confirm && confirm.message} onConfirm={() => { const f = confirm.action; setConfirm(null); f(); }} onCancel={() => setConfirm(null)} />
+
+                    <div className="bg-slate-800 text-white h-12 md:h-14 flex items-center justify-between px-3 md:px-5 shrink-0">
+                        <div className="flex items-center gap-3">
+                            <span className="font-bold text-base md:text-lg"><i className="fas fa-user-shield mr-2"></i>管理者画面</span>
+                            <span className="text-xs text-slate-300 hidden sm:inline">第{session.round || 1}回</span>
+                        </div>
+                        <button onClick={onLogout} className="text-xs md:text-sm border border-slate-500 rounded px-2 py-1 hover:bg-slate-700">トップに戻る</button>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto custom-scrollbar p-3 md:p-6 space-y-4 md:space-y-6">
+                        {/* タイマー操作 */}
+                        <div className="bg-white rounded-xl shadow border border-slate-200 p-4 md:p-6">
+                            <div className="flex flex-col lg:flex-row lg:items-center gap-4 lg:gap-8">
+                                <div className="text-center lg:text-left shrink-0">
+                                    <span className={`inline-block text-xs md:text-sm font-bold rounded-full px-3 py-1 mb-2 ${status.cls}`}>{status.text}</span>
+                                    <div className="font-timer text-6xl md:text-8xl leading-none text-blue-900">
+                                        {phase === 'countdown' ? <span className="text-green-600">{Math.min(COUNTDOWN_MS / 1000, Math.max(1, Math.ceil((session.startAt - serverNow()) / 1000)))}</span> : formatMs(remainingMs)}
+                                    </div>
+                                </div>
+                                <div className="flex-1 space-y-3">
+                                    <div className="flex flex-wrap gap-2 justify-center lg:justify-start">
+                                        <button disabled={!editable || busy} onClick={() => adjust(-60000)} className={`${adjBtn} border-slate-400 text-slate-700 hover:bg-slate-100`}>−1分</button>
+                                        <button disabled={!editable || busy} onClick={() => adjust(-10000)} className={`${adjBtn} border-slate-400 text-slate-700 hover:bg-slate-100`}>−10秒</button>
+                                        <button disabled={!editable || busy} onClick={() => adjust(-1000)} className={`${adjBtn} border-slate-400 text-slate-700 hover:bg-slate-100`}>−1秒</button>
+                                        <span className="w-2"></span>
+                                        <button disabled={!editable || busy} onClick={() => adjust(1000)} className={`${adjBtn} border-blue-500 text-blue-700 hover:bg-blue-50`}>＋1秒</button>
+                                        <button disabled={!editable || busy} onClick={() => adjust(10000)} className={`${adjBtn} border-blue-500 text-blue-700 hover:bg-blue-50`}>＋10秒</button>
+                                        <button disabled={!editable || busy} onClick={() => adjust(60000)} className={`${adjBtn} border-blue-500 text-blue-700 hover:bg-blue-50`}>＋1分</button>
+                                        <span className="w-2"></span>
+                                        <button disabled={!editable || busy} onClick={resetTimer} className={`${adjBtn} border-slate-400 text-slate-700 hover:bg-slate-100`}>{formatMs(DEFAULT_TIMER_MS)}に戻す</button>
+                                    </div>
+                                    <div className="flex flex-wrap gap-3 justify-center lg:justify-start">
+                                        {(phase === 'idle' || phase === 'paused') && (
+                                            <button disabled={busy || (session.remainingMs || 0) <= 0} onClick={() => setConfirm({ message: `${formatMs(session.remainingMs)} で${phase === 'paused' ? '再開' : '開始'}します。3カウントの後にプレイヤーの操作が可能になります。`, action: start })} className="bg-green-600 hover:bg-green-700 text-white font-bold rounded-full px-8 py-3 text-base md:text-lg shadow disabled:opacity-40">
+                                                <i className="fas fa-play mr-2"></i>{phase === 'paused' ? '再開する' : '開始する'}
+                                            </button>
+                                        )}
+                                        {(phase === 'running' || phase === 'countdown') && (
+                                            <button disabled={busy} onClick={() => setConfirm({ message: 'タイマーを中断します。プレイヤーの画面は待機表示になり、残り時間はそのまま保たれます（再開できます）。', action: pause })} className="bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-full px-8 py-3 text-base md:text-lg shadow">
+                                                <i className="fas fa-pause mr-2"></i>中断する
+                                            </button>
+                                        )}
+                                        {phase === 'finished' && <div className="text-blue-900 font-bold py-3">試験は終了しました。次の回を行うときは、下の「全データを消去」を使ってください。</div>}
+                                    </div>
+                                    {!editable && phase !== 'finished' && <p className="text-xs text-slate-500 text-center lg:text-left">タイマー作動中は時間を変更できません（中断すると変更できます）。</p>}
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* 集計 */}
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 md:gap-4">
+                            {[
+                                ['参加者', `${players.length}人`, 'fa-users'],
+                                ['接続中', `${onlineCount}人`, 'fa-wifi'],
+                                ['画像読み込み完了', `${loadedAll} / ${players.length}人`, 'fa-image', players.length > 0 && loadedAll === players.length],
+                                ['受検終了', `${finishedCount}人`, 'fa-flag-checkered'],
+                            ].map(([label, value, icon, good]) => (
+                                <div key={label} className={`rounded-xl shadow border p-3 md:p-4 ${good ? 'bg-green-50 border-green-300' : 'bg-white border-slate-200'}`}>
+                                    <div className="text-[11px] md:text-xs text-slate-500"><i className={`fas ${icon} mr-1`}></i>{label}</div>
+                                    <div className="text-xl md:text-2xl font-bold font-number text-slate-800">{value}</div>
+                                </div>
+                            ))}
+                        </div>
+
+                        {/* 進捗 */}
+                        <div className="bg-white rounded-xl shadow border border-slate-200 p-3 md:p-5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                <h2 className="font-bold text-slate-800 text-base md:text-lg">各プレイヤーの進捗</h2>
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                    <span className="flex items-center gap-1"><span className={`w-3 h-3 rounded-sm inline-block ${correctIsRed ? 'bg-red-500' : 'bg-blue-500'}`}></span>正解</span>
+                                    <span className="flex items-center gap-1"><span className={`w-3 h-3 rounded-sm inline-block ${correctIsRed ? 'bg-blue-500' : 'bg-red-500'}`}></span>不正解</span>
+                                    <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-sm inline-block bg-gray-200 border border-gray-300"></span>未回答</span>
+                                    <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-sm inline-block bg-yellow-300"></span>表示中</span>
+                                    <button onClick={() => setCorrectIsRed(v => !v)} className="border border-slate-300 rounded px-2 py-1 hover:bg-slate-100 ml-1">正解/不正解の色を入れ替え</button>
+                                    <select value={sortMode} onChange={e => setSortMode(e.target.value)} className="border border-slate-300 rounded px-2 py-1 bg-white">
+                                        <option value="join">参加順</option>
+                                        <option value="rank">順位順</option>
+                                    </select>
+                                </div>
+                            </div>
+                            {list.length === 0 ? (
+                                <div className="text-center text-slate-400 py-10">まだ参加者はいません</div>
+                            ) : (
+                                <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-3">
+                                    {list.map(p => (
+                                        <div key={p.id} className={`rounded-lg border p-2 md:p-3 ${p.finishedAt ? 'bg-slate-50 border-slate-300' : 'bg-white border-slate-200'}`}>
+                                            <div className="flex items-center justify-between gap-2 mb-2">
+                                                <div className="flex items-center gap-2 min-w-0">
+                                                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${p.online ? 'bg-green-500' : 'bg-gray-300'}`} title={p.online ? '接続中' : '切断'}></span>
+                                                    {sortMode === 'rank' && <span className="font-number text-blue-800 font-bold">{p.rank}位</span>}
+                                                    <span className="font-bold text-slate-800 truncate">{names[p.id]}</span>
+                                                    {p.finishedAt && <span className="text-[10px] bg-slate-700 text-white rounded px-1.5 py-0.5 shrink-0">終了</span>}
+                                                </div>
+                                                <div className="text-xs text-slate-600 shrink-0 font-number">
+                                                    {(p.loaded || 0) < total
+                                                        ? <span className="text-amber-600"><i className="fas fa-spinner fa-spin mr-1"></i>画像 {p.loaded || 0}/{total}</span>
+                                                        : <span className="text-green-600"><i className="fas fa-check mr-1"></i>画像OK</span>}
+                                                    <span className="ml-2">正解 <b>{p.correct}</b> / 解答 {p.answered}</span>
+                                                </div>
+                                            </div>
+                                            <ProgressGrid player={p} questions={questions} correctIsRed={correctIsRed} />
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        {/* リセット */}
+                        <div className="bg-white rounded-xl shadow border border-red-200 p-4 md:p-5">
+                            <h2 className="font-bold text-red-700 mb-1">次の回へ（全データを消去）</h2>
+                            <p className="text-xs md:text-sm text-slate-600 mb-3">全プレイヤーの解答と参加情報を消去し、タイマーを {formatMs(DEFAULT_TIMER_MS)} の開始前に戻します。元に戻せません。誤操作防止のため、ボタンを<b>5秒間押し続ける</b>と実行されます。</p>
+                            <HoldButton holdMs={RESET_HOLD_MS} onComplete={resetAll} disabled={busy} className="bg-red-600 hover:bg-red-700 text-white font-bold rounded-full px-6 py-3 shadow disabled:opacity-40">
+                                <i className="fas fa-trash-alt mr-2"></i>全データを消去（5秒長押し）
+                            </HoldButton>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // ====================================================================
+        // アプリ本体
+        // ====================================================================
+        const useQuestions = () => {
+            const [state, setState] = useState({ questions: null, answerKey: null, error: null });
+            useEffect(() => {
+                fetch(QUESTIONS_URL, { cache: 'no-cache' })
+                    .then(r => { if (!r.ok) throw new Error(`${QUESTIONS_URL} が見つかりません`); return r.json(); })
+                    .then(data => {
+                        const questions = data.questions.map(q => ({
+                            ...q,
+                            imageSrcs: FILE_EXTENSIONS.map(ext => questionImageBase(q.id) + ext),
+                            imageSize: null,
+                        }));
+                        setState({ questions, answerKey: decodeAnswerKey(data.key), error: null });
+                    })
+                    .catch(e => setState({ questions: null, answerKey: null, error: e.message }));
+            }, []);
+            return state;
+        };
+
+        const App = () => {
+            const viewportHeight = useViewportHeight();
+            const { now, serverNow } = useServerNow();
+            const rawSession = useDbValue(SESSION_PATH);
+            const session = useMemo(() => normalizeSession(rawSession), [rawSession]);
+            const phase = getPhase(session, now);
+            const remainingMs = getRemainingMs(session, now);
+            const { questions: baseQuestions, answerKey, error: questionsError } = useQuestions();
+            const [questions, setQuestions] = useState(null);
+            useEffect(() => { if (baseQuestions) setQuestions(baseQuestions); }, [baseQuestions]);
+
+            const [role, setRole] = useState(() => (sessionStorage.getItem(LS_PREFIX + 'admin') === '1' ? 'admin' : 'player'));
+            const [identity, setIdentity] = useState(() => loadIdentity()); // { pid, name, round }
+            const [startBusy, setStartBusy] = useState(false);
+            const [startMessage, setStartMessage] = useState('');
+            const [closed, setClosed] = useState(false);
+            const [showTimeUp, setShowTimeUp] = useState(false);
+            const [timeUpDone, setTimeUpDone] = useState(false);
+
+            const pid = identity && identity.pid;
+            const me = useDbValue(role === 'player' && pid ? playerPath(pid) : null);
+            const allPlayersRaw = useDbValue(role === 'admin' || (pid && phase === 'finished') ? PLAYERS_PATH : null);
+            const allPlayers = useMemo(() => Object.entries(allPlayersRaw || {})
+                .filter(([, p]) => p && typeof p.name === 'string') // 名前のないノード（切断処理の残りかす）は無視
+                .map(([id, p]) => ({ ...p, id })), [allPlayersRaw]);
+
+            // セッションがまだなければ作る
+            useEffect(() => {
+                if (rawSession === null) backend.set(SESSION_PATH, normalizeSession(null)).catch(e => console.error(e));
+            }, [rawSession]);
+
+            // 管理者がリセットした（回が変わった）／自分のデータが消えた → スタート画面へ
+            useEffect(() => {
+                if (!identity || rawSession === undefined) return;
+                const roundChanged = rawSession && identity.round !== session.round;
+                const deleted = me === null;
+                if (roundChanged || deleted) {
+                    clearIdentity();
+                    setIdentity(null);
+                    setShowTimeUp(false);
+                    setTimeUpDone(false);
+                }
+            }, [identity, session.round, rawSession, me]);
+
+            // 接続状態（管理者画面の緑の点）
+            useEffect(() => {
+                if (role !== 'player' || !pid || !me) return;
+                return backend.presence(`${playerPath(pid)}/online`);
+            }, [role, pid, !!me]);
+
+            // 参加したら全問題の画像を先読みし、読み込めた数を報告する
+            useEffect(() => {
+                if (role !== 'player' || !pid || !baseQuestions) return;
+                let cancelled = false;
+                let count = 0;
+                Promise.all(baseQuestions.map(q => resolveImage(q.imageSrcs).then(found => {
+                    if (cancelled) return;
+                    count++;
+                    backend.update(playerPath(pid), { loaded: count }).catch(() => {});
+                    if (found) setQuestions(prev => prev.map(x => x.id === q.id ? { ...x, imageSrcs: [found.src], imageSize: { width: found.width, height: found.height } } : x));
+                })));
+                return () => { cancelled = true; };
+            }, [role, pid, baseQuestions]);
+
+            // 試験終了 → TIME UP を表示してから結果画面へ
+            useEffect(() => {
+                if (phase !== 'finished' || !pid || timeUpDone) return;
+                setShowTimeUp(true);
+                const t = setTimeout(() => { setShowTimeUp(false); setTimeUpDone(true); }, TIME_UP_SCREEN_MS);
+                return () => clearTimeout(t);
+            }, [phase, pid, timeUpDone]);
+            useEffect(() => { if (phase !== 'finished') setTimeUpDone(false); }, [phase]);
+
+            const handleStart = async (name) => {
+                setStartMessage('');
+                if (!name) return;
+                const hash = await sha256Hex(name);
+                if (hash === null) { setStartMessage('このブラウザでは利用できません（https で開いてください）'); return; }
+                if (hash === ADMIN_NAME_HASH) {
+                    sessionStorage.setItem(LS_PREFIX + 'admin', '1');
+                    setRole('admin');
+                    return;
+                }
+                lsSet('last_name', name);
+                if (phase === 'finished') { setClosed(true); return; }
+                setStartBusy(true);
+                try {
+                    const newPid = randomId();
+                    await backend.set(playerPath(newPid), {
+                        name,
+                        joinedAt: backend.TIMESTAMP,
+                        loaded: 0,
+                        current: 1,
+                        online: true,
+                    });
+                    const id = { pid: newPid, name, round: session.round };
+                    saveIdentity(id);
+                    setIdentity(id);
+                } catch (e) {
+                    console.error(e);
+                    setStartMessage('サーバーに接続できませんでした。通信環境を確認して、もう一度お試しください。');
+                } finally {
+                    setStartBusy(false);
+                }
+            };
+
+            const logoutAdmin = () => { sessionStorage.removeItem(LS_PREFIX + 'admin'); setRole('player'); };
+
+            // 解答の確定・リセット（採点結果も一緒に書く）
+            const submitAnswer = (q, value) => {
+                if (!pid || phase !== 'running' || (me && me.finishedAt)) return;
+                backend.update(playerPath(pid), { [`answers/${q.id}`]: { v: value, locked: true, ok: isCorrectAnswer(q, value, answerKey) } })
+                    .catch(e => { console.error(e); alert('解答を送信できませんでした。通信環境を確認してください。'); });
+            };
+            const resetAnswer = (q) => {
+                if (!pid || phase !== 'running' || (me && me.finishedAt)) return;
+                backend.update(playerPath(pid), { [`answers/${q.id}/locked`]: false, [`answers/${q.id}/ok`]: null }).catch(e => console.error(e));
+            };
+            const changeCurrent = useCallback((qid) => {
+                if (pid) backend.update(playerPath(pid), { current: qid }).catch(() => {});
+            }, [pid]);
+            const finishPress = () => {
+                if (!pid) return;
+                if (phase !== 'running') return;
+                const elapsedMs = (session.elapsedBaseMs || 0) + Math.max(0, serverNow() - session.startAt);
+                backend.update(playerPath(pid), { finishedAt: backend.TIMESTAMP, elapsedMs }).catch(e => console.error(e));
+            };
+
+            // ---------------- 描画 ----------------
+            let content;
+            let overlay = null;
+
+            if (questionsError) {
+                content = <LoadingScreen text="問題データを読み込めませんでした" sub={questionsError} />;
+            } else if (rawSession === undefined || !questions) {
+                content = <LoadingScreen text="接続中..." />;
+            } else if (role === 'admin') {
+                content = <AdminScreen session={session} phase={phase} remainingMs={remainingMs} serverNow={serverNow} players={allPlayers} questions={questions} onLogout={logoutAdmin} />;
+            } else if (closed && !identity) {
+                content = <ClosedScreen onBack={() => setClosed(false)} />;
+            } else if (!identity || me === undefined) {
+                content = identity ? <LoadingScreen text="復元中..." /> : <StartScreen onSubmit={handleStart} busy={startBusy} message={startMessage} />;
+            } else if (phase === 'finished' && timeUpDone) {
+                content = <ResultScreen me={{ ...me, id: pid }} userName={identity.name} questions={questions} answerKey={answerKey} players={allPlayers} session={session} />;
+            } else {
+                content = (
+                    <ExamScreen
+                        key={pid}
+                        userName={identity.name}
+                        questions={questions}
+                        remainingMs={remainingMs}
+                        savedAnswers={(me && me.answers) || {}}
+                        storageKey={`r${session.round}_${pid}`}
+                        onSubmitAnswer={submitAnswer}
+                        onResetAnswer={resetAnswer}
+                        onCurrentChange={changeCurrent}
+                        onFinishPress={finishPress}
+                    />
+                );
+                if (phase === 'idle') {
+                    overlay = (
+                        <FullOverlay>
+                            <Logo className="h-10 md:h-14 mb-8 bg-white/95 rounded-lg px-4 py-2 flex justify-center" />
+                            <div className="text-2xl md:text-4xl font-bold mb-4">スタートまでしばらくお待ちください</div>
+                            <div className="text-blue-200 text-sm md:text-base">ようこそ、{identity.name} さん</div>
+                            <div className="mt-8 text-blue-200 text-xs md:text-sm">
+                                {(me && me.loaded || 0) < questions.length
+                                    ? <><i className="fas fa-spinner fa-spin mr-2"></i>問題を読み込んでいます（{(me && me.loaded) || 0} / {questions.length}）</>
+                                    : <><i className="fas fa-check-circle mr-2 text-green-300"></i>問題の読み込みが完了しました</>}
+                            </div>
+                        </FullOverlay>
+                    );
+                } else if (phase === 'paused' && !(me && me.finishedAt)) {
+                    overlay = (
+                        <FullOverlay tone="dark">
+                            <div className="text-2xl md:text-4xl font-bold mb-4"><i className="fas fa-pause-circle mr-3"></i>試験を一時中断しています</div>
+                            <div className="text-slate-300 text-sm md:text-base">再開までしばらくお待ちください</div>
+                            <div className="mt-6 font-timer text-5xl md:text-7xl text-white">{formatMs(remainingMs)}</div>
+                        </FullOverlay>
+                    );
+                } else if (phase === 'countdown') {
+                    const n = Math.min(COUNTDOWN_MS / 1000, Math.max(1, Math.ceil((session.startAt - now) / 1000)));
+                    overlay = (
+                        <FullOverlay>
+                            <div className="text-blue-200 text-lg md:text-2xl mb-4">まもなく開始します</div>
+                            <div key={n} className="font-timer text-[9rem] md:text-[14rem] leading-none animate-count">{n}</div>
+                        </FullOverlay>
+                    );
+                } else if (phase === 'finished' && showTimeUp) {
+                    overlay = (
+                        <FullOverlay>
+                            <h1 className="text-6xl md:text-8xl font-bold mb-4 font-number text-blue-200">TIME UP</h1>
+                            <p className="text-2xl">試験終了です</p>
+                            <p className="mt-8 text-blue-300">結果発表へ移動します...</p>
+                        </FullOverlay>
+                    );
+                } else if (me && me.finishedAt) {
+                    overlay = (
+                        <FullOverlay>
+                            <div className="text-2xl md:text-4xl font-bold mb-4">試験終了までしばらくお待ちください</div>
+                            <div className="text-blue-200 text-sm md:text-base mb-6">受検を終了しました。全員の試験が終わると結果が発表されます。</div>
+                            <div className="text-blue-200 text-sm">残り時間</div>
+                            <div className="font-timer text-6xl md:text-8xl text-white">{formatMs(remainingMs)}</div>
+                        </FullOverlay>
+                    );
+                }
+            }
+
+            return (
+                <div
+                    className="w-full font-sans border-[4px] md:border-[8px] border-blue-800 border-double box-border overflow-hidden relative rounded-xl shadow-2xl m-auto"
+                    style={{ height: viewportHeight, maxWidth: '100%', maxHeight: '100%' }}
+                >
+                    <CornerDeco />
+                    <div style={{ position: 'absolute', inset: 0, zIndex: -1, backgroundImage: "url('deco/back.png')", backgroundSize: 'cover', backgroundRepeat: 'no-repeat', backgroundPosition: 'center', opacity: 0.1, mixBlendMode: 'multiply' }}></div>
+                    {content}
+                    {overlay}
+                    <DemoBadge />
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+
+    </script>
+</body>
+</html>

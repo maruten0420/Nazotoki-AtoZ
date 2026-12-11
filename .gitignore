@@ -1,0 +1,5 @@
+# 正解の入った元データは公開しない（tools/build.html で questions.json に変換してから置く）
+riddle/answers.csv
+riddle/*.private.csv
+.DS_Store
+Thumbs.db

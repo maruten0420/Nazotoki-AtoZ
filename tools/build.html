@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>問題データ変換ツール（CSV → questions.json）</title>
+<style>
+  body { font-family: "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 16px; color: #1e293b; line-height: 1.7; }
+  h1 { font-size: 20px; color: #1e3a8a; border-bottom: 2px solid #2563eb; padding-bottom: 8px; }
+  .box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 16px; margin: 16px 0; }
+  button { background: #2563eb; color: #fff; border: 0; border-radius: 999px; padding: 10px 24px; font-weight: bold; font-size: 15px; cursor: pointer; }
+  button:disabled { background: #94a3b8; cursor: not-allowed; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; overflow: auto; max-height: 320px; font-size: 12px; }
+  .err { color: #dc2626; font-weight: bold; }
+  .ok { color: #16a34a; font-weight: bold; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td, th { border: 1px solid #cbd5e1; padding: 4px 8px; text-align: left; }
+  code { background: #e2e8f0; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>問題データ変換ツール（CSV → questions.json）</h1>
+<p>正解の入ったCSVを、サイトで使う <code>riddle/questions.json</code> に変換します。正解は<b>ひと目では読めない形</b>に変換されます（暗号ではないので、詳しい人が本気で調べれば読めます）。</p>
+<p>元のCSVは公開リポジトリに<b>入れないでください</b>（<code>riddle/answers.csv</code> という名前で置けば、<code>.gitignore</code> で自動的に除外されます）。</p>
+
+<div class="box">
+  <p><b>1.</b> CSVファイルを選ぶ</p>
+  <input type="file" id="file" accept=".csv,text/csv">
+  <p id="status"></p>
+  <div id="preview"></div>
+  <p><b>2.</b> <button id="download" disabled>questions.json をダウンロード</button></p>
+  <p><b>3.</b> ダウンロードした <code>questions.json</code> を <code>riddle/</code> フォルダに上書きします。</p>
+</div>
+
+<details class="box">
+  <summary>CSVの形式</summary>
+<pre>26,3,30,作者名            ← 1行目: 合計問題数, 選択問題数, (未使用), 制作者名
+5,春,夏,秋,冬             ← 選択式の行（選択問題数ぶん）: 問題番号, 選択肢…
+12,1,2,3,4
+20,A,B,C,D
+1,ひかり,光               ← 解答の行（合計問題数ぶん）: 得点, 正解, 別解…
+1,③秋                   ← 選択式の正解は「③秋」「③」「秋」のどれでも可
+…</pre>
+  <p>記述式は、全角/半角・カタカナ/ひらがな・大文字/小文字・空白の違いを自動で同じとみなします。答えにカンマを含めたいときは <code>"あ,い"</code> のようにダブルクォートで囲みます。</p>
+  <p>画像は <code>riddle/question_01.png</code>（問題）、<code>riddle/answer_01.png</code>（解説。2枚目以降は <code>answer_01-2.png</code>…）のように置きます。拡張子は png / jpg / jpeg / gif などでも構いません。</p>
+</details>
+
+<script src="build-questions.js"></script>
+<script>
+  let result = null;
+  const status = document.getElementById('status');
+  const preview = document.getElementById('preview');
+  const btn = document.getElementById('download');
+  document.getElementById('file').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    result = null; btn.disabled = true; preview.innerHTML = '';
+    if (!f) return;
+    try {
+      const text = new TextDecoder('utf-8').decode(await f.arrayBuffer());
+      result = AtoZBuild.buildQuestions(text);
+      const answers = AtoZBuild.parseCSV(text);
+      status.className = 'ok';
+      status.textContent = `読み込みOK：${result.count}問（選択式 ${result.questions.filter(q => q.type === 'choice').length}問、合計 ${result.questions.reduce((s, q) => s + q.points, 0)}点）`;
+      const sel = parseInt(answers[0][1], 10) || 0;
+      preview.innerHTML = '<table><tr><th>No.</th><th>点</th><th>形式</th><th>正解（別解）</th></tr>' +
+        result.questions.map((q, i) => {
+          const cols = answers[sel + 1 + i];
+          const esc = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+          return `<tr><td>${q.id}</td><td>${q.points}</td><td>${q.type === 'choice' ? '選択（' + esc(q.options.join(' / ')) + '）' : '記述'}</td><td>${esc(cols.slice(1).filter(Boolean).join(' / '))}</td></tr>`;
+        }).join('') + '</table>';
+      btn.disabled = false;
+    } catch (err) {
+      status.className = 'err';
+      status.textContent = 'エラー：' + err.message;
+    }
+  });
+  btn.addEventListener('click', () => {
+    if (!result) return;
+    const blob = new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'questions.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+</script>
+</body>
+</html>

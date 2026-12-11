@@ -1,0 +1,24 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "atoz": {
+      ".read": true,
+      "session": {
+        ".write": true,
+        ".validate": "newData.hasChildren(['status', 'remainingMs', 'round'])"
+      },
+      "players": {
+        ".write": true,
+        "$pid": {
+          ".validate": "newData.child('name').isString() && newData.child('name').val().length <= 20",
+          "answers": {
+            "$qid": {
+              ".validate": "$qid.matches(/^[0-9]{1,3}$/)"
+            }
+          }
+        }
+      }
+    }
+  }
+}

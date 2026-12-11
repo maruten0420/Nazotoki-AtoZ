@@ -1,0 +1,209 @@
+{
+  "version": 1,
+  "count": 26,
+  "creator": "まるてん",
+  "questions": [
+    {
+      "id": 1,
+      "points": 1,
+      "type": "choice",
+      "options": [
+        "頭",
+        "魚",
+        "花輪"
+      ]
+    },
+    {
+      "id": 2,
+      "points": 2,
+      "type": "choice",
+      "options": [
+        "過去",
+        "現在",
+        "未来"
+      ]
+    },
+    {
+      "id": 3,
+      "points": 2,
+      "type": "choice",
+      "options": [
+        "パス",
+        "シュート",
+        "ゴール"
+      ]
+    },
+    {
+      "id": 4,
+      "points": 2,
+      "type": "choice",
+      "options": [
+        "男",
+        "刃物",
+        "キノコ"
+      ]
+    },
+    {
+      "id": 5,
+      "points": 2,
+      "type": "choice",
+      "options": [
+        "柿",
+        "桃",
+        "栗"
+      ]
+    },
+    {
+      "id": 6,
+      "points": 3,
+      "type": "choice",
+      "options": [
+        "ワイン",
+        "ビール",
+        "ソーダ",
+        "ミルク"
+      ]
+    },
+    {
+      "id": 7,
+      "points": 3,
+      "type": "choice",
+      "options": [
+        "ハート",
+        "ダイヤ",
+        "クラブ",
+        "スペード"
+      ]
+    },
+    {
+      "id": 8,
+      "points": 3,
+      "type": "choice",
+      "options": [
+        "SEA",
+        "SKY",
+        "TEST",
+        "MOON"
+      ]
+    },
+    {
+      "id": 9,
+      "points": 3,
+      "type": "choice",
+      "options": [
+        "印",
+        "記号",
+        "サイン",
+        "合図"
+      ]
+    },
+    {
+      "id": 10,
+      "points": 3,
+      "type": "choice",
+      "options": [
+        "劣勢",
+        "一発",
+        "精神",
+        "引率"
+      ]
+    },
+    {
+      "id": 11,
+      "points": 3,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 12,
+      "points": 3,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 13,
+      "points": 3,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 14,
+      "points": 4,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 15,
+      "points": 4,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 16,
+      "points": 4,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 17,
+      "points": 5,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 18,
+      "points": 5,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 19,
+      "points": 5,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 20,
+      "points": 5,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 21,
+      "points": 5,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 22,
+      "points": 5,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 23,
+      "points": 6,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 24,
+      "points": 6,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 25,
+      "points": 6,
+      "type": "text",
+      "options": []
+    },
+    {
+      "id": 26,
+      "points": 7,
+      "type": "text",
+      "options": []
+    }
+  ],
+  "key": "NVx1EDKv81JE96uXtP+Oh71JYxxehAksJbv0jvhxc4zWuhFPCi6b1Vsc26K5rBgfLXji3CBX3OSIqlcXS8Bnb38ZHIDahjev/diCQ2FSHhJbAXzDxAAa5P6ennEeG+9kbzc0f77NkcBVZY7HTH4OOoe1mGDHxMiQZzArKo6Npzey6dKEpE4VFPFvOsfLJUpCPdf4m7k7YYa4UCwPIofDnTZN2fbAikxsWRsVXhlgz+Te51H7/p1meQMqyJGNaa7117GrMF8ot0F12r4k14u/qPyb92B3RwLJJyowDFU2oVdtr4yGEBYSrypBOiXc/pzFWaXioRtHLETo7MqSV+qH7qLp/OSxRiM1HZvegHuP6pybcm0NWN0mIy7J5rXoW2hDGx9IfhXxNHdPGuiYtq0eRxCmSyLkmmgWOz9eFxwu2PzPpNFQhZSMAFUuev/iXB/HPBcXj9WJ/WVcjOdmt7WFJ3tuk6VRubnUMEwYjQd+Ci/R4p/fA4m/rzFoKHzp2g8my1F8IHDD29uBVeDns1guJibar6Fu8PfehWQsaTZVYTnNnXYxKzyS0sYUv/asjERpBUDDJSdLqNyh3klQXQ35bAcUsF9lVyLxuq+tAlkXuRBT3Ih1BScURHAK7m4EYRfonfy7Ja7jl6NJOC1a2QodG4nBsuFmZcWEXquegAZbBXbs83VcHwlwEJQrYBgxxfuChmy5o68mSj9k8sMMIYwANzZG0vDFlkT0n7zcwID1aWuTyE17ETDBvtKxiv6d4XpHVzIGl5CR7Xdou7tNuKWqGVpLTPrw8qZDMSo4SGMIqF9xMwY6nsOm5FZInfR3oKKOPUw9YfrXwoEuBTMAfDAPOd3a84zOFJissy55BG3+xxw3xGAPHIfzl+p+aJOnSqzrtCmsy7CoUnQWQ98/eCWF35/CbURAHu5gDWgvYixe2OPfnrzQ+5A02vvbrm42Ki6G3Y8l/cGdt2BEHEfIMy4Fi4z6yZNdFjoHVW8b/X4ycAfbloK3FUYapE9sjqJHJQU2Q0lzzJVHO1cEQQQjGMD8nL47Z8fAYD0nPKrGqinb70kKWLzLncJWbYC0QLyHgJ3chmbl4w9Myf+VuU0yXjUOejBdBuGrtbnSubRh+fD+kFg8OAlEGEoJz/G/kj98z5dRKFdaX+nH47V075WjmNukv1JSQjXxqbOr3uSPZI/p1Y9zMl40cO3YED2YHwcQr/WwKL2n"
+}
