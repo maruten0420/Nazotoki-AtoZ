@@ -29,7 +29,10 @@
         }
         .font-number { font-family: 'Oswald', sans-serif; letter-spacing: 0.05em; }
         /* タイマー用。数字の幅をそろえて、残り時間が変わっても表示が左右に揺れないようにする */
-        .font-timer { font-family: 'Oswald', sans-serif; font-weight: 500; letter-spacing: 0.03em; font-variant-numeric: tabular-nums; }
+        .font-timer { font-family: 'Oswald', sans-serif; font-weight: 500; font-variant-numeric: tabular-nums; }
+        /* タイマーの数字は1文字ずつ同じ幅の箱に入れる（Oswaldは数字ごとに幅が違い、秒が変わるたびに周りが動くため） */
+        .timer-digit { display: inline-block; width: 1.05ch; text-align: center; }
+        .timer-colon { display: inline-block; width: 0.32em; text-align: center; }
         .custom-scrollbar::-webkit-scrollbar { width: 6px; }
         .custom-scrollbar::-webkit-scrollbar-track { background: #ffffff; }
         .custom-scrollbar::-webkit-scrollbar-thumb { background: #93c5fd; border-radius: 3px; } /* 青系のスクロールバー */
@@ -799,6 +802,16 @@
             </div>
         ) : null;
 
+        // 幅が変わらないタイマー表示
+        const TimerText = ({ ms, className = '' }) => {
+            const text = formatMs(ms);
+            return (
+                <span className={`font-timer inline-flex ${className}`} aria-label={text}>
+                    {text.split('').map((ch, i) => <span key={i} className={ch === ':' ? 'timer-colon' : 'timer-digit'}>{ch}</span>)}
+                </span>
+            );
+        };
+
         // 長押しで実行するボタン（押している間ゲージが伸びる）。完了判定はタイマーで行う（描画が止まっていても確実に動く）
         const HoldButton = ({ holdMs, onComplete, className, children, disabled }) => {
             const [progress, setProgress] = useState(0);
@@ -930,6 +943,8 @@
             const [isToolbarVisible, setIsToolbarVisible] = useState(true);
             const [modalConfig, setModalConfig] = useState({ isOpen: false, message: '', onConfirm: () => {} });
             const itemRefs = useRef({});
+            const inputRef = useRef(null);
+            const focusAfterMove = useRef(false);
 
             const currentQ = questions[currentQIndex] || null;
             const locked = useMemo(() => {
@@ -950,6 +965,14 @@
                 if (currentQ) onCurrentChange(currentQ.id);
             }, [currentQIndex]);
 
+            // 解答した後は、次の問題の入力欄にそのまま入力できるようにする
+            useEffect(() => {
+                if (!focusAfterMove.current) return;
+                focusAfterMove.current = false;
+                const el = inputRef.current;
+                if (el && !el.disabled) requestAnimationFrame(() => el.focus());
+            }, [currentQIndex]);
+
             useEffect(() => {
                 if (!currentQ) return;
                 const element = itemRefs.current[currentQ.id];
@@ -968,6 +991,7 @@
                 if (!canSubmit) return;
                 const submittedIndex = currentQIndex;
                 onSubmitAnswer(currentQ, drafts[currentQ.id]);
+                focusAfterMove.current = true;
                 setTimeout(() => {
                     setCurrentQIndex(idx => idx !== submittedIndex ? idx : (submittedIndex + 1) % questions.length);
                 }, 300);
@@ -1048,7 +1072,7 @@
                         </div>
                         <div className="flex items-end shrink-0 ml-2">
                             <span className="text-xs md:text-base text-gray-600 mr-1 md:mr-2 mb-1 whitespace-nowrap">残り</span>
-                            <span className="font-timer text-3xl sm:text-4xl md:text-6xl leading-none text-blue-900">{formatMs(remainingMs)}</span>
+                            <TimerText ms={remainingMs} className="text-3xl sm:text-4xl md:text-6xl leading-none text-blue-900" />
                         </div>
                     </div>
 
@@ -1093,7 +1117,7 @@
 
                                     <div className="flex-1 border-2 border-black flex items-center px-2 md:px-4 relative bg-gray-100 overflow-hidden rounded-sm">
                                         {currentQ && currentQ.type === 'text' ? (
-                                            <input type="text" placeholder={locked[currentQ.id] ? '' : '解答入力'} value={hasValue(valueOf(currentQ.id)) ? valueOf(currentQ.id) : ''} onChange={(e) => handleAnswerChange(e.target.value)} onKeyDown={handleInputKeyDown} disabled={!!locked[currentQ.id]} className="w-full h-full bg-transparent text-lg md:text-xl outline-none disabled:text-gray-500" />
+                                            <input ref={inputRef} type="text" placeholder={locked[currentQ.id] ? '' : '解答入力'} value={hasValue(valueOf(currentQ.id)) ? valueOf(currentQ.id) : ''} onChange={(e) => handleAnswerChange(e.target.value)} onKeyDown={handleInputKeyDown} disabled={!!locked[currentQ.id]} className="w-full h-full bg-transparent text-lg md:text-xl outline-none disabled:text-gray-500" />
                                         ) : (
                                             <div className="flex space-x-2 md:space-x-4 w-full h-full items-center overflow-x-auto no-scrollbar">
                                                 {currentQ && currentQ.options.map((opt, idx) => {
@@ -1390,8 +1414,7 @@
                     <div className="bg-slate-800 text-white h-12 md:h-14 flex items-center justify-between px-3 md:px-5 shrink-0">
                         <div className="flex items-center gap-3">
                             <span className="font-bold text-base md:text-lg"><i className="fas fa-user-shield mr-2"></i>管理者画面</span>
-                            <span className="text-xs text-slate-300 hidden sm:inline">第{session.round || 1}回</span>
-                        </div>
+                                                    </div>
                         <button onClick={onLogout} className="text-xs md:text-sm border border-slate-500 rounded px-2 py-1 hover:bg-slate-700">トップに戻る</button>
                     </div>
 
@@ -1400,9 +1423,11 @@
                         <div className="bg-white rounded-xl shadow border border-slate-200 p-4 md:p-6">
                             <div className="flex flex-col lg:flex-row lg:items-center gap-4 lg:gap-8">
                                 <div className="text-center lg:text-left shrink-0">
-                                    <span className={`inline-block text-xs md:text-sm font-bold rounded-full px-3 py-1 mb-2 ${status.cls}`}>{status.text}</span>
-                                    <div className="font-timer text-6xl md:text-8xl leading-none text-blue-900">
-                                        {phase === 'countdown' ? <span className="text-green-600">{Math.min(COUNTDOWN_MS / 1000, Math.max(1, Math.ceil((session.startAt - serverNow()) / 1000)))}</span> : formatMs(remainingMs)}
+                                    <span className={`inline-block text-xs md:text-sm font-bold rounded-full px-3 py-1 mb-2 ${status.cls}`}>
+                                        {status.text}{phase === 'countdown' && <span className="font-number ml-2">{Math.min(COUNTDOWN_MS / 1000, Math.max(1, Math.ceil((session.startAt - serverNow()) / 1000)))}</span>}
+                                    </span>
+                                    <div className="leading-none">
+                                        <TimerText ms={remainingMs} className="text-6xl md:text-8xl leading-none text-blue-900" />
                                     </div>
                                 </div>
                                 <div className="flex-1 space-y-3">
@@ -1704,7 +1729,7 @@
                         <FullOverlay tone="dark">
                             <div className="text-2xl md:text-4xl font-bold mb-4"><i className="fas fa-pause-circle mr-3"></i>試験を一時中断しています</div>
                             <div className="text-slate-300 text-sm md:text-base">再開までしばらくお待ちください</div>
-                            <div className="mt-6 font-timer text-5xl md:text-7xl text-white">{formatMs(remainingMs)}</div>
+                            <div className="mt-6"><TimerText ms={remainingMs} className="text-5xl md:text-7xl text-white" /></div>
                         </FullOverlay>
                     );
                 } else if (phase === 'countdown') {
@@ -1729,7 +1754,7 @@
                             <div className="text-2xl md:text-4xl font-bold mb-4">試験終了までしばらくお待ちください</div>
                             <div className="text-blue-200 text-sm md:text-base mb-6">受検を終了しました。全員の試験が終わると結果が発表されます。</div>
                             <div className="text-blue-200 text-sm">残り時間</div>
-                            <div className="font-timer text-6xl md:text-8xl text-white">{formatMs(remainingMs)}</div>
+                            <div><TimerText ms={remainingMs} className="text-6xl md:text-8xl text-white" /></div>
                         </FullOverlay>
                     );
                 }
