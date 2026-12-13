@@ -506,16 +506,16 @@
             </>
         );
 
-        const ConfirmationModal = ({ isOpen, message, onConfirm, onCancel }) => {
+        const ConfirmationModal = ({ isOpen, message, onConfirm, onCancel, danger = false, confirmLabel = 'OK' }) => {
             if (!isOpen) return null;
             return (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-blue-900/30 p-4 backdrop-blur-sm" style={{ touchAction: 'none' }}>
-                    <div className="bg-white rounded-xl shadow-2xl p-6 max-w-sm w-full border-2 border-blue-600 animate-fade-in relative z-50">
-                        <h3 className="text-lg font-bold mb-4 text-blue-900">確認</h3>
+                <div className="fixed inset-0 z-[90] flex items-center justify-center bg-blue-900/30 p-4 backdrop-blur-sm" style={{ touchAction: 'none' }}>
+                    <div className={`bg-white rounded-xl shadow-2xl p-6 max-w-sm w-full border-2 animate-fade-in relative ${danger ? 'border-red-600' : 'border-blue-600'}`}>
+                        <h3 className={`text-lg font-bold mb-4 ${danger ? 'text-red-700' : 'text-blue-900'}`}>確認</h3>
                         <p className="text-gray-600 mb-6">{message}</p>
                         <div className="flex justify-end space-x-3">
                             <button onClick={onCancel} className="px-4 py-2 border border-blue-300 rounded text-blue-600 hover:bg-blue-50 font-bold transition-colors">キャンセル</button>
-                            <button onClick={onConfirm} className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 font-bold transition-colors shadow-md">OK</button>
+                            <button onClick={onConfirm} className={`px-4 py-2 text-white rounded font-bold transition-colors shadow-md ${danger ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'}`}>{confirmLabel}</button>
                         </div>
                     </div>
                 </div>
@@ -984,7 +984,7 @@
         // ====================================================================
         // 試験画面
         // ====================================================================
-        const ExamScreen = ({ userName, questions, remainingMs, savedAnswers, storageKey, onSubmitAnswer, onResetAnswer, onCurrentChange, onFinishPress }) => {
+        const ExamScreen = ({ userName, questions, remainingMs, savedAnswers, storageKey, onSubmitAnswer, onResetAnswer, onCurrentChange, onFinishPress, onAbortPress }) => {
             // 確定済みの解答はサーバーから復元する。入力途中の値はこの画面の中だけで持つ
             const [currentQIndex, setCurrentQIndex] = useState(() => {
                 const saved = lsGet(`${storageKey}_current`, 0);
@@ -1125,7 +1125,10 @@
                         <div className="flex items-center space-x-2 md:space-x-4 min-w-0">
                             <Logo className="h-11 md:h-16 shrink-0" />
                             <div className="text-xs text-gray-500 hidden md:block truncate">ユーザーネーム: {userName}</div>
-                            <button onClick={() => confirmAction(finishMessage, onFinishPress)} className="border border-gray-400 text-gray-700 px-2 py-0.5 md:px-3 md:py-1 text-[10px] md:text-xs hover:bg-gray-100 whitespace-nowrap rounded">受検を終了する &gt;</button>
+                            <div className="flex flex-col sm:flex-row gap-1 sm:gap-2 shrink-0">
+                                <button onClick={() => confirmAction(finishMessage, onFinishPress)} className="border border-gray-400 text-gray-700 px-2 py-0.5 md:px-3 md:py-1 text-[10px] md:text-xs hover:bg-gray-100 whitespace-nowrap rounded">受検を終了する &gt;</button>
+                                <button onClick={onAbortPress} className="bg-red-600 hover:bg-red-700 text-white px-2 py-0.5 md:px-3 md:py-1 text-[10px] md:text-xs font-bold whitespace-nowrap rounded">中止する</button>
+                            </div>
                         </div>
                         <div className="flex items-end shrink-0 ml-2">
                             <span className="text-xs md:text-base text-gray-600 mr-1 md:mr-2 mb-1 whitespace-nowrap">残り</span>
@@ -1828,6 +1831,30 @@
             const changeCurrent = useCallback((qid) => {
                 if (pid) backend.update(playerPath(pid), { current: qid }).catch(() => {});
             }, [pid]);
+            // 参加の取り消し（間違えて入ったときなど）。自分のデータをサーバーと端末から消してスタート画面へ戻る
+            const [abortOpen, setAbortOpen] = useState(false);
+            const abortParticipation = async () => {
+                setAbortOpen(false);
+                if (!pid) return;
+                const key = `r${session.round}_${pid}`;
+                try {
+                    await backend.remove(playerPath(pid));
+                } catch (e) {
+                    console.error(e);
+                    alert('中止できませんでした。通信環境を確認して、もう一度お試しください。');
+                    return;
+                }
+                ['_drawings', '_bookmarks', '_current'].forEach(sfx => lsDel(key + sfx));
+                clearIdentity();
+                setIdentity(null);
+                setShowTimeUp(false);
+                setTimeUpDone(false);
+            };
+            // 部品（関数コンポーネント）にすると毎回作り直されてクリックが空振りするので、要素として持つ
+            const abortButton = (
+                <button onClick={() => setAbortOpen(true)} className="mt-10 bg-red-600 hover:bg-red-700 text-white font-bold rounded-full px-6 py-2 text-sm md:text-base shadow">中止する</button>
+            );
+
             const finishPress = () => {
                 if (!pid) return;
                 if (phase !== 'running') return;
@@ -1864,6 +1891,7 @@
                         onResetAnswer={resetAnswer}
                         onCurrentChange={changeCurrent}
                         onFinishPress={finishPress}
+                        onAbortPress={() => setAbortOpen(true)}
                     />
                 );
                 if (phase === 'idle') {
@@ -1877,6 +1905,7 @@
                                     ? <><i className="fas fa-spinner fa-spin mr-2"></i>問題を読み込んでいます（{(me && me.loaded) || 0} / {questions.length}）</>
                                     : <><i className="fas fa-check-circle mr-2 text-green-300"></i>問題の読み込みが完了しました</>}
                             </div>
+                            {abortButton}
                         </FullOverlay>
                     );
                 } else if (phase === 'paused' && !(me && me.finishedAt)) {
@@ -1885,6 +1914,7 @@
                             <div className="text-2xl md:text-4xl font-bold mb-4"><i className="fas fa-pause-circle mr-3"></i>試験を一時中断しています</div>
                             <div className="text-slate-300 text-sm md:text-base">再開までしばらくお待ちください</div>
                             <div className="mt-6"><TimerText ms={remainingMs} className="text-5xl md:text-7xl text-white" /></div>
+                            {abortButton}
                         </FullOverlay>
                     );
                 } else if (phase === 'countdown') {
@@ -1924,6 +1954,7 @@
                     <div style={{ position: 'absolute', inset: 0, zIndex: -1, backgroundImage: "url('deco/back.png')", backgroundSize: 'cover', backgroundRepeat: 'no-repeat', backgroundPosition: 'center', opacity: 0.1, mixBlendMode: 'multiply' }}></div>
                     {content}
                     {overlay}
+                    <ConfirmationModal isOpen={abortOpen} danger confirmLabel="中止する" message="中止した際はデータは残りません。それでも大丈夫ですか？" onConfirm={abortParticipation} onCancel={() => setAbortOpen(false)} />
                     <DemoBadge />
                 </div>
             );
