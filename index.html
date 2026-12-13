@@ -890,10 +890,42 @@
         // ====================================================================
         // スタート画面（ハンドルネームと開始ボタンのみ）
         // ====================================================================
+        // スタート画面の「ルール」に表示する文
+        const RULES = [
+            '名前を入力したら[模試を受ける]ボタンを押して、そのままお待ちください。',
+            '全26問　制限時間30分　100点満点',
+            '3カウントから一斉スタート方式で始まります。メモ用紙や某検定用のメモを引っ張り出すなら今のうちに',
+            '途中から入ってきた人も参加は可能ですが、残り時間は共通なので短くなります（試験終了後は参加できないので注意してください）。',
+            '答えを入力したら必ず[解答]ボタンを押してください（押していない答えは採点されません）、[リセット]で答え直しもできます',
+            '終了後は自動で結果発表、ランキングも発表します。同点の場合は「[受検を終了する]ボタンを早く押した人」が高い順位になります',
+            'うっかりリロードしても大丈夫なようにはしていますが（同じ端末・同じブラウザの場合のみ）、あまり頻繁に再起動しないようにお願いします',
+        ];
+
+        const RulesModal = ({ onClose }) => (
+            <div className="fixed inset-0 z-[80] bg-blue-900/70 backdrop-blur-sm flex items-center justify-center p-3 md:p-6 animate-fade-in">
+                <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-full flex flex-col overflow-hidden border border-blue-200">
+                    <div className="flex items-center justify-between px-5 py-3 md:py-4 bg-blue-600 text-white shrink-0">
+                        <span className="font-bold text-lg md:text-xl"><i className="fas fa-book mr-2"></i>ルール</span>
+                        <button onClick={onClose} aria-label="閉じる" className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-blue-700 text-2xl font-bold leading-none">✕</button>
+                    </div>
+                    <ul className="overflow-y-auto custom-scrollbar px-5 md:px-8 py-4 md:py-6 space-y-3 text-sm md:text-base text-gray-800 leading-relaxed">
+                        {RULES.map((r, i) => (
+                            <li key={i} className="flex gap-2"><span className="text-blue-600 font-bold shrink-0">・</span><span>{r}</span></li>
+                        ))}
+                    </ul>
+                </div>
+            </div>
+        );
+
         const StartScreen = ({ onSubmit, busy, message }) => {
             const [handleName, setHandleName] = useState(lsGet('last_name', '') || '');
+            // ルールを読んで閉じるまで「模試を受ける」は押せない（同じタブで読み直さなくてよいよう sessionStorage に記録）
+            const [rulesRead, setRulesRead] = useState(() => sessionStorage.getItem(LS_PREFIX + 'rules_read') === '1');
+            const [showRules, setShowRules] = useState(false);
+            const closeRules = () => { setShowRules(false); setRulesRead(true); sessionStorage.setItem(LS_PREFIX + 'rules_read', '1'); };
             const onNameChange = (e) => setHandleName(e.target.value.replace(/['";\\<>]/g, ''));
-            const submit = () => { if (!busy) onSubmit(handleName.trim()); };
+            const canSubmit = !busy && rulesRead && handleName.trim() !== '';
+            const submit = () => { if (canSubmit) onSubmit(handleName.trim()); };
             return (
                 <div className="h-full overflow-y-auto relative z-20 custom-scrollbar grid-pattern">
                     <div className="flex flex-col items-center justify-center min-h-full p-4">
@@ -912,16 +944,24 @@
                                 />
                             </div>
                             {message && <div className="text-center text-sm font-bold text-red-600">{message}</div>}
-                            <div className="flex justify-center">
+                            <div className="flex flex-col items-center gap-3">
+                                <button
+                                    onClick={() => setShowRules(true)}
+                                    className={`font-bold text-base md:text-lg py-2 md:py-3 px-8 md:px-10 rounded-full border-2 transition-all ${rulesRead ? 'border-blue-300 text-blue-600 bg-white hover:bg-blue-50' : 'border-blue-600 text-blue-700 bg-white hover:bg-blue-50 shadow animate-pulse'}`}
+                                >
+                                    <i className="fas fa-book mr-2"></i>ルール{rulesRead && <i className="fas fa-check ml-2 text-green-600"></i>}
+                                </button>
+                                {!rulesRead && <div className="text-xs md:text-sm text-gray-500">ルールを読むと[模試を受ける]が押せるようになります</div>}
                                 <button
                                     onClick={submit}
-                                    disabled={busy || handleName.trim() === ''}
+                                    disabled={!canSubmit}
                                     className="font-bold text-lg md:text-xl py-3 md:py-4 px-10 md:px-14 rounded-full shadow-lg transition-all bg-blue-600 hover:bg-blue-700 text-white hover:shadow-xl disabled:bg-gray-300 disabled:shadow-none disabled:cursor-not-allowed"
                                 >
                                     {busy ? <><i className="fas fa-spinner fa-spin mr-2"></i>接続中...</> : '模試を受ける'}
                                 </button>
                             </div>
                         </div>
+                        {showRules && <RulesModal onClose={closeRules} />}
                         <p className="text-[10px] md:text-xs text-gray-500 mt-4 text-center">
                             このサイトは個人が制作した非公式のファン作品です。株式会社SCRAPおよび「謎解き能力検定（謎検）」とは一切関係ありません。
                         </p>
